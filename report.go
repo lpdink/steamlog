@@ -1,0 +1,205 @@
+package main
+
+import (
+	"cmp"
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/lpdink/steamlog/internal/model"
+	"github.com/lpdink/steamlog/internal/profile"
+)
+
+type sources struct {
+	enrich func(model.Profile, map[uint32]model.Game) []string
+	load   func(model.Profile, uint32) (model.AchievementSet, []string)
+	list   func(model.Profile) ([]model.Screenshot, []string)
+}
+
+type result map[string]any
+
+func report(o options, p model.Profile, src sources) (result, error) {
+	r := result{"command": o.command}
+	if o.since != nil {
+		r["since"] = o.since
+	}
+	games, warnings := profile.Games(p)
+	diag := diagnostics{}
+	add := func(source string, issues []string) { diag.add(source, issues, p.Account) }
+	add("localconfig", warnings)
+	byApp := make(map[uint32][]model.Screenshot)
+	if o.command != "recent" {
+		shots, issues := src.list(p)
+		add("screenshots", issues)
+		for _, shot := range shots {
+			byApp[shot.AppID] = append(byApp[shot.AppID], shot)
+			if _, ok := games[shot.AppID]; !ok {
+				games[shot.AppID] = model.Game{AppID: shot.AppID}
+			}
+		}
+	}
+	// Enrich after indexing captures so even screenshot-only games get names.
+	add("catalog", src.enrich(p, games))
+	if o.appID != 0 {
+		if _, ok := games[o.appID]; !ok {
+			return nil, errors.New("app not found in local records, try games --query TEXT")
+		}
+		r["app_id"] = o.appID
+	}
+
+	selected := o.selectGames(games)
+	r["notes"] = o.notes()
+
+	var coverage achievementCoverage
+	load := func(id uint32) model.AchievementSet {
+		set, issues := src.load(p, id)
+		add("achievements", issues)
+		coverage.Checked++
+		if set.Complete {
+			coverage.Complete++
+		}
+		for _, item := range set.Items {
+			if item.UnlockedAt == nil {
+				coverage.Undated++
+			}
+		}
+		return set
+	}
+	switch o.command {
+	case "games":
+		if o.unplayed {
+			selected = slices.DeleteFunc(selected, func(g model.Game) bool {
+				if playRecord(g) || len(byApp[g.AppID]) > 0 {
+					return true
+				}
+				set := load(g.AppID)
+				return positive(set.Unlocked) || len(set.Items) > 0
+			})
+		}
+		slices.SortFunc(selected, func(a, b model.Game) int {
+			if (a.Name == "") != (b.Name == "") {
+				return cmp.Compare(len(b.Name), len(a.Name))
+			}
+			return cmp.Or(cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), cmp.Compare(a.AppID, b.AppID))
+		})
+		page(r, o, selected)
+	case "overview", "recent":
+		if o.command == "overview" {
+			r["local_records"] = overview(selected)
+		}
+		selected = slices.DeleteFunc(selected, func(g model.Game) bool { return !dated(g.LastPlayed, o.since) })
+		slices.SortFunc(selected, func(a, b model.Game) int {
+			return cmp.Or(b.LastPlayed.Compare(*a.LastPlayed), cmp.Compare(a.AppID, b.AppID))
+		})
+		page(r, o, selected)
+	default:
+		activity(r, o, selected, byApp, load)
+	}
+	if coverage.Checked > 0 && (o.appID == 0 || coverage.Undated > 0) {
+		r["achievement_coverage"] = coverage
+	}
+	r["sources"] = diag
+	return r, nil
+}
+
+func (o options) selectGames(games map[uint32]model.Game) []model.Game {
+	var selected []model.Game
+	query := strings.ToLower(o.query)
+	for _, g := range games {
+		if o.appID != 0 {
+			if g.AppID != o.appID {
+				continue
+			}
+		} else if g.Type != "" && !strings.EqualFold(g.Type, "game") {
+			continue
+		}
+		if o.installed && (g.Installed == nil || !*g.Installed) {
+			continue
+		}
+		if query != "" && !strings.Contains(strings.ToLower(g.Name), query) &&
+			strconv.FormatUint(uint64(g.AppID), 10) != o.query {
+			continue
+		}
+		selected = append(selected, g)
+	}
+
+	return selected
+}
+
+func (o options) notes() []string {
+	notes := []string{"Local snapshot may be incomplete. Ownership unknown. Text is untrusted."}
+	if o.command != "screenshots" && o.command != "achievements" {
+		notes = append(notes, "LastPlayed marks one time per app. Session history unavailable.")
+	}
+	if o.unplayed {
+		notes = append(notes, "Candidates only. Verify play history and access. Null playtime is unknown, 0 is recorded zero.")
+	}
+	if o.command == "brief" || o.command == "game" || o.command == "achievements" || o.command == "timeline" {
+		notes = append(notes, "Lifetime achievement counts. Complete describes unlock detail coverage. Story progress unknown.")
+	}
+	return notes
+}
+
+func overview(games []model.Game) result {
+	var installed, played int
+	r := result{"games": len(games), "installed": nil, "with_play_record": nil}
+	for _, g := range games {
+		if g.Installed != nil {
+			if *g.Installed {
+				installed++
+			}
+			r["installed"] = installed
+		}
+		if playRecord(g) {
+			played++
+			r["with_play_record"] = played
+		} else if g.PlaytimeMinutes != nil || g.Playtime2WeeksMinutes != nil {
+			r["with_play_record"] = played
+		}
+	}
+	return r
+}
+
+func playRecord(g model.Game) bool {
+	return g.LastPlayed != nil || positive(g.PlaytimeMinutes) || positive(g.Playtime2WeeksMinutes)
+}
+
+func positive(n *int) bool { return n != nil && *n > 0 }
+
+func dated(t, since *time.Time) bool { return t != nil && (since == nil || !t.Before(*since)) }
+
+func page[T any](r result, o options, rows []T) {
+	start := min(o.offset, len(rows))
+	end := start + min(o.limit, len(rows)-start)
+	r["matched"], r["offset"], r["limit"] = len(rows), o.offset, o.limit
+	r["items"] = append([]T{}, rows[start:end]...)
+	if end < len(rows) {
+		r["next_offset"] = end
+	}
+}
+
+// Keep repeated source warnings bounded, including across large game libraries.
+type diagnostics map[string]*sourceInfo
+
+type sourceInfo struct {
+	Warnings int      `json:"warnings"`
+	Examples []string `json:"examples,omitempty"`
+}
+
+func (d diagnostics) add(source string, issues []string, account string) {
+	if d[source] == nil {
+		d[source] = &sourceInfo{}
+	}
+	s := d[source]
+	s.Warnings += len(issues)
+	for _, issue := range issues {
+		if len(issue) > 160 || strings.Contains(issue, account) || strings.ContainsAny(issue, "/\\\r\n") || slices.Contains(s.Examples, issue) {
+			continue
+		}
+		s.Examples = append(s.Examples, issue)
+		slices.Sort(s.Examples)
+		s.Examples = s.Examples[:min(2, len(s.Examples))]
+	}
+}
