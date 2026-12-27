@@ -116,6 +116,9 @@ func readIndex(cache *os.Root) (map[imageKey]time.Time, string) {
 	index := make(map[imageKey]time.Time)
 	invalid := false
 	for _, group := range groups {
+		if group.Object != nil && strings.EqualFold(group.Key, "shortcutnames") {
+			continue
+		}
 		appID := steamID(group.Key)
 		if appID == 0 || group.Object == nil {
 			invalid = true
@@ -274,7 +277,7 @@ func steamID(name string) uint32 {
 
 func imageName(name string) bool {
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp", ".tga", ".tif", ".tiff", ".avif", ".heic":
+	case ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp", ".tga", ".tif", ".tiff", ".avif", ".heic", ".jxr":
 		return true
 	}
 	return false

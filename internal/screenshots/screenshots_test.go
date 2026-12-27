@@ -16,6 +16,7 @@ func TestListMergesIndexAndLocalImages(t *testing.T) {
 	p, cache := fixture(t)
 	writeFile(t, cache, "screenshots.vdf", `
 		"Screenshots" {
+			"ShortcutNames" { "20" "Synthetic shortcut" }
 			"20" {
 				"8" { "filename" "remote\\20\\screenshots\\early.jpg" "creation" "100" }
 				"1" { "filename" "20/screenshots/latest.PNG" "creation" "300"
@@ -25,13 +26,18 @@ func TestListMergesIndexAndLocalImages(t *testing.T) {
 				"5" { "filename" "no-time.jpeg" }
 				"6" { "filename" "a-tie.gif" "creation" "250" }
 			}
-			"10" { "0" { "filename" "10/screenshots/tie.bmp" "creation" "250" } }
+			"10" {
+				"0" { "filename" "10/screenshots/tie.bmp" "creation" "250" }
+				"1" { "filename" "10/screenshots/hdr.jxr" "creation" "280" }
+			}
 		}`)
 
 	writeImage(t, cache, "20/screenshots/early.jpg", 999)
 	writeImage(t, cache, "20/screenshots/latest.PNG", 101)
 	writeImage(t, cache, "20/screenshots/thumbnails/latest.PNG", 1000)
 	writeImage(t, cache, "20/screenshots/unindexed.tga", 260)
+	writeImage(t, cache, "20/screenshots/unindexed-hdr.JXR", 270)
+	writeImage(t, cache, "10/screenshots/hdr.jxr", 110)
 	writeImage(t, cache, "20/screenshots/invalid.webp", 240)
 	writeImage(t, cache, "20/screenshots/no-time.jpeg", 230)
 	writeImage(t, cache, "20/screenshots/z-tie.avif", 250)
@@ -54,6 +60,8 @@ func TestListMergesIndexAndLocalImages(t *testing.T) {
 		src   string
 	}{
 		{20, "20/screenshots/latest.PNG", 300, "screenshots.vdf"},
+		{10, "10/screenshots/hdr.jxr", 280, "screenshots.vdf"},
+		{20, "20/screenshots/unindexed-hdr.JXR", 270, "file_mtime"},
 		{20, "20/screenshots/unindexed.tga", 260, "file_mtime"},
 		{10, "10/screenshots/tie.bmp", 250, "screenshots.vdf"},
 		{20, "20/screenshots/a-tie.gif", 250, "screenshots.vdf"},
@@ -97,6 +105,9 @@ func TestListCacheStates(t *testing.T) {
 	}{
 		{"missing index", "", "Steam screenshot index is missing"},
 		{"empty index", `"screenshots" {}`, "Steam screenshot index is empty"},
+		{"metadata only", `"screenshots" { "shortcutnames" {} }`, "Steam screenshot index is empty"},
+		{"invalid metadata group", `"screenshots" { "shortcutnames" "invalid" }`, "Steam screenshot index contains invalid or unsupported entries"},
+		{"unknown group alongside metadata", `"screenshots" { "shortcutnames" {} "unknown" {} }`, "Steam screenshot index contains invalid or unsupported entries"},
 		{"blank index", "\n", "Steam screenshot index is empty"},
 		{"truncated index", `"screenshots" {`, "Steam screenshot index is damaged"},
 		{"unexpected index structure", `"screenshots" "invalid"`, "Steam screenshot index is damaged"},
