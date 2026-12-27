@@ -21,15 +21,16 @@ type counts struct {
 }
 
 type event struct {
-	AppID           uint32     `json:"app_id,omitempty"`
-	Name            string     `json:"name,omitempty"`
-	Type            string     `json:"type,omitempty"`
-	At              *time.Time `json:"at"`
-	AchievementID   string     `json:"achievement_id,omitempty"`
-	AchievementName string     `json:"achievement_name,omitempty"`
-	Description     string     `json:"description,omitempty"`
-	TimeSource      string     `json:"time_source,omitempty"`
-	Path            string     `json:"path,omitempty"`
+	AppID                uint32     `json:"app_id,omitempty"`
+	Name                 string     `json:"name,omitempty"`
+	Type                 string     `json:"type,omitempty"`
+	At                   *time.Time `json:"at"`
+	AchievementID        string     `json:"achievement_id,omitempty"`
+	AchievementName      string     `json:"achievement_name,omitempty"`
+	Description          string     `json:"description,omitempty"`
+	DescriptionTruncated bool       `json:"description_truncated,omitempty"`
+	TimeSource           string     `json:"time_source,omitempty"`
+	Path                 string     `json:"path,omitempty"`
 }
 
 type detail struct {
@@ -126,7 +127,7 @@ func (o options) evidence(g model.Game, shots []model.Screenshot, load func(uint
 			}
 			e := event{At: a.UnlockedAt, AchievementID: a.ID, AchievementName: a.Name}
 			if o.command == "achievements" {
-				e.Description = a.Description
+				e.Description, e.DescriptionTruncated = shortDescription(a.Description)
 			}
 			d.Unlocks = append(d.Unlocks, e)
 		}
@@ -147,6 +148,19 @@ func (o options) evidence(g model.Game, shots []model.Screenshot, load func(uint
 		}
 	}
 	return d, undatedShots
+}
+
+const descriptionLimit = 512
+
+func shortDescription(text string) (string, bool) {
+	remaining := descriptionLimit
+	for i := range text {
+		if remaining == 0 {
+			return text[:i], true
+		}
+		remaining--
+	}
+	return text, false
 }
 
 func (o options) include(t *time.Time) bool {

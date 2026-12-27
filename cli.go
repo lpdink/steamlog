@@ -100,7 +100,7 @@ func parse(args []string, out io.Writer, now time.Time) (options, error) {
 		limit = 5
 		summary = "Local records split into confirmed games and apps of unknown type. Both contribute to other counts and recent results."
 	case "games":
-		summary = "Local games and unknown app types by name. Use game APPID for details."
+		summary = "Games and unknown app types by default. --query searches all app types unless --unplayed is set.\n--unplayed lists machine_only installations last. Use game APPID for details."
 		fs.StringVar(&o.query, "query", "", "case-insensitive name substring or exact app ID")
 		fs.BoolVar(&o.installed, "installed", false, "require a confirmed installation")
 		fs.BoolVar(&o.unplayed, "unplayed", false, "candidates without local play evidence (verify play history and ownership)")
@@ -119,13 +119,14 @@ func parse(args []string, out io.Writer, now time.Time) (options, error) {
 		fs.StringVar(&id, "game", "", "restrict to one `APPID` (find IDs with games --query TEXT)")
 		switch o.command {
 		case "achievements":
-			summary = "Cached unlocks, newest first. --game includes lifetime counts. Complete describes source coverage."
+			summary = "Cached unlocks, newest first. --game includes lifetime counts. Complete describes source coverage.\nDescriptions are capped at 512 characters and flagged with description_truncated when shortened."
 		case "screenshots":
 			summary = "Local screenshots, newest first. Check time_source for fallback timestamps.\nAn empty result distinguishes incomplete_source from no_match."
 			fs.BoolVar(&o.paths, "paths", false, "include local screenshot paths (may reveal private details)")
 		case "timeline":
-			summary = "Dated last-played markers, unlocks and captures, newest first. LastPlayed is one marker per game."
+			summary = "Dated last-played markers, unlocks and captures, newest first. LastPlayed is one marker per app."
 		}
+		summary += "\nIncludes all app types, including demos and tools."
 	default:
 		return o, errors.New("unknown command")
 	}
