@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 
 	"github.com/lpdink/steamlog/internal/model"
 	"github.com/lpdink/steamlog/internal/vdf"
@@ -84,25 +85,50 @@ func mostRecent(steam *os.Root, accounts map[string]bool) string {
 	if err != nil {
 		return ""
 	}
+	users, duplicate := selectionField(settings, "users")
+	if duplicate {
+		return ""
+	}
 	var account string
-	for _, user := range settings.Child("users") {
-		flag, _ := user.Object.String("MostRecent")
-		if flag != "1" {
-			continue
+	seen := make(map[uint64]bool)
+	for _, user := range users.Object {
+		flag, duplicate := selectionField(user.Object, "MostRecent")
+		if duplicate {
+			return ""
 		}
 		steamID, ok := decimal(user.Key, 64)
 		if !ok || steamID <= steamIDBase || steamID-steamIDBase > 1<<32-1 {
 			continue
 		}
-		if account != "" {
+		if seen[steamID] {
 			return ""
 		}
-		account = strconv.FormatUint(steamID-steamIDBase, 10)
+		seen[steamID] = true
+		if flag.Text == "1" {
+			if account != "" {
+				return ""
+			}
+			account = strconv.FormatUint(steamID-steamIDBase, 10)
+		}
 	}
 	if accounts[account] {
 		return account
 	}
 	return ""
+}
+
+// selectionField returns the field and whether it appears more than once.
+func selectionField(object vdf.Object, key string) (vdf.Entry, bool) {
+	var match vdf.Entry
+	for _, entry := range object {
+		if strings.EqualFold(entry.Key, key) {
+			if match.Key != "" {
+				return vdf.Entry{}, true
+			}
+			match = entry
+		}
+	}
+	return match, false
 }
 
 func defaultRoot() string {
