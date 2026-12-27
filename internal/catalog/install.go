@@ -39,13 +39,30 @@ func libraryPaths(steam *os.Root) (map[string]bool, bool) {
 		if folder.Object != nil {
 			path, _ = folder.Object.String("path")
 		}
-		if !filepath.IsAbs(path) || strings.HasPrefix(path, `\\`) || strings.HasPrefix(path, "//") {
+		path, ok := localLibraryPath(path)
+		if !ok {
 			complete = false
 			continue
 		}
-		paths[filepath.Clean(path)] = true
+		paths[path] = true
 	}
 	return paths, complete
+}
+
+// Only accept drive-letter volumes on Windows. Clean resolves mixed slashes.
+func localLibraryPath(path string) (string, bool) {
+	clean := filepath.Clean(path)
+	if !filepath.IsAbs(clean) || strings.HasPrefix(path, "//") {
+		return "", false
+	}
+	if volume := filepath.VolumeName(clean); volume != "" {
+		c := volume[0]
+		letter := 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z'
+		if len(volume) != 2 || volume[1] != ':' || !letter {
+			return "", false
+		}
+	}
+	return clean, true
 }
 
 func installations(steam *os.Root) (map[uint32]string, bool) {

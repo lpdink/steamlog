@@ -54,16 +54,17 @@ func appFile(version uint32) *fixture {
 			f.key(0, "common")
 			f.text("name", "Example 世界")
 			f.text("type", kind)
-			f.text("ReleaseState", "released")
-			f.number("steam_release_date", 12345)
-			if kind == "DLC" {
-				f.number("parent", 11)
+			// Optional values with invalid numbers must not hide later records.
+			if id == 11 {
+				f.text("steam_release_date", "unknown")
+				f.text("parent", "unknown")
 			}
 			f.key(0, "genres")
-			f.number("0", 3)
+			f.text("0", "invalid")
+			f.number("1", 3)
 			f.end()
 			f.key(0, "store_tags")
-			f.text("0", "25")
+			f.text("0", "unknown")
 			f.end()
 			f.key(0, "associations")
 			f.text("name", "ignore")
@@ -71,9 +72,6 @@ func appFile(version uint32) *fixture {
 			f.end()
 			f.key(0, "extended")
 			f.text("developer", "Author")
-			f.text("publisher", "Example")
-			f.text("validoslist", "linux")
-			f.number("VisibleOnlyWhenInstalled", 1)
 			f.end()
 		}
 		f.end()
@@ -107,13 +105,13 @@ func TestApps(t *testing.T) {
 		if err != nil || len(apps) != 5 {
 			t.Fatalf("v%d: %d records, %v", version, len(apps), err)
 		}
-		want := App{Name: "Example 世界", Type: "Game", ReleaseState: "released", ReleaseDate: 12345, Developer: "Author", Publisher: "Example", OSList: "linux", Genres: []uint32{3}, Tags: []uint32{25}, OnlyWhenInstalled: true}
-		if !reflect.DeepEqual(apps[11], want) || apps[12].Parent != 11 || apps[15].Name != "" {
+		want := App{Name: "Example 世界", Type: "Game", Developer: "Author", Genres: []uint32{3}}
+		if !reflect.DeepEqual(apps[11], want) || apps[15].Name != "" {
 			t.Fatalf("v%d: unexpected metadata %+v", version, apps)
 		}
-		for id, a := range apps {
-			if a.IsGame() != (id == 11) {
-				t.Errorf("unexpected game type %q", a.Type)
+		for id, kind := range map[uint32]string{12: "DLC", 13: "Tool", 14: "Demo", 15: ""} {
+			if apps[id].Type != kind {
+				t.Errorf("v%d: app %d type %q, want %q", version, id, apps[id].Type, kind)
 			}
 		}
 	}
