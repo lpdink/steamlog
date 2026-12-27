@@ -214,6 +214,8 @@ func TestHelpAndErrors(t *testing.T) {
 	for _, args := range []string{
 		"unknown", "--unknown", "game", "game -1", "game 0", "game 4294967296", "game 1 2",
 		"games --limit 101", "games --offset -1", "timeline --paths", "achievements --game=",
+		"brief --anchor last", "brief --anchor latest --since 2025-02-01", "brief --anchor latest --since 2024-03-01T12:00:00Z",
+		"game 1 --unlock-limit 0", "game 1 --unlock-limit 101", "brief --unlock-limit 3", "brief --descriptions",
 		"brief --since 0d", "recent --since=", "recent --since 99999999999d",
 		"recent --limit private", "screenshots --game private", "achievements --game Fox",
 	} {
@@ -255,7 +257,7 @@ func TestBoundedDiagnosticsAndPreview(t *testing.T) {
 		t.Fatal(d["test"])
 	}
 	items := []event{{}, {At: &now, AchievementID: "b"}, {At: &now, AchievementID: "a"}, {At: &now, AchievementID: "c"}}
-	preview, more := preview(items)
+	preview, more := preview(items, 3)
 	if more != 1 || len(preview) != 3 || preview[0].AchievementID != "a" || preview[2].AchievementID != "c" {
 		t.Fatal(preview, more)
 	}
@@ -302,8 +304,13 @@ func TestEmptyBrief(t *testing.T) {
 	if err != nil || r["matched"] != 0 || r["empty_reason"] != "outside_window" {
 		t.Fatal(r, err)
 	}
-	if !r["latest_available_at"].(*time.Time).Equal(latest) || !strings.Contains(r["hint"].(string), "--since") {
+	if r["anchor"] != "now" || !r["latest_available_at"].(*time.Time).Equal(latest) || !strings.Contains(r["hint"].(string), "--anchor latest") {
 		t.Fatal(r, err)
+	}
+	historical := executeWith(t, root, src, "brief --anchor latest --since 30m")
+	rows(t, historical, 9)
+	if historical["anchor_at"] != latest.Format(time.RFC3339) {
+		t.Fatal(historical)
 	}
 	if r := execute(t, "brief --offset 99"); r["empty_reason"] != nil {
 		t.Fatal(r)
@@ -449,5 +456,93 @@ func TestDemoEventsAndDescriptionLimit(t *testing.T) {
 	items := rows(t, query("achievements"), 1, 1)
 	if items[0]["description"] != prefix || items[0]["description_truncated"] != true || items[1]["description"] != prefix || items[1]["description_truncated"] != nil {
 		t.Fatal("unexpected Unicode truncation or marker")
+	}
+}
+
+func TestLatestBrief(t *testing.T) {
+	root, src := fixture(t)
+	list, load := src.list, src.load
+	var scans int
+	calls := make(map[uint32]int)
+	src.list = func(p model.Profile) ([]model.Screenshot, []string) {
+		scans++
+		shots, issues := list(p)
+		return append(shots, model.Screenshot{AppID: 1, IndexOnly: true, TakenAt: ptr(now.Add(24 * time.Hour))}), issues
+	}
+	src.load = func(p model.Profile, id uint32) (model.AchievementSet, []string) {
+		calls[id]++
+		if calls[id] > 1 {
+			t.Fatalf("loaded app %d twice", id)
+		}
+		return load(p, id)
+	}
+	var out, stderr bytes.Buffer
+	args := []string{"brief", "--anchor", "latest", "--root", root}
+	if code := run(args, &out, &stderr, src, now.Add(30*24*time.Hour)); code != 0 {
+		t.Fatal(code, &stderr)
+	}
+	var r map[string]any
+	if err := json.Unmarshal(out.Bytes(), &r); err != nil {
+		t.Fatal(err)
+	}
+	if scans != 1 || r["anchor"] != "latest" || r["anchor_at"] != now.Format(time.RFC3339) || r["since"] != now.Add(-7*24*time.Hour).Format(time.RFC3339) {
+		t.Fatal(scans, r)
+	}
+	g := rows(t, r, 8, 1, 9)[1]
+	if len(g["unlocks"].([]any)) != 1 || len(g["screenshots"].([]any)) != 1 || g["playtime_2_weeks_minutes"] != nil {
+		t.Fatal(g)
+	}
+	rows(t, execute(t, "brief --anchor latest --since 30s"), 8)
+
+	// LastPlayed alone can anchor a window. Undated evidence cannot.
+	src.list = func(model.Profile) ([]model.Screenshot, []string) { return nil, nil }
+	src.load = func(model.Profile, uint32) (model.AchievementSet, []string) {
+		return model.AchievementSet{Items: []model.Achievement{{ID: "undated", Unlocked: true}}}, nil
+	}
+	r = executeWith(t, root, src, "brief --anchor latest")
+	rows(t, r, 1)
+	if r["anchor_at"] != now.Add(-time.Hour).Format(time.RFC3339) {
+		t.Fatal(r)
+	}
+	if err := os.Remove(filepath.Join(root, "userdata", account, "config", "localconfig.vdf")); err != nil {
+		t.Fatal(err)
+	}
+	r = executeWith(t, root, src, "brief --anchor latest")
+	rows(t, r)
+	if r["anchor_at"] != nil || r["since"] != nil || r["empty_reason"] != "no_dated_evidence" {
+		t.Fatal(r)
+	}
+}
+
+func TestGameUnlockPreview(t *testing.T) {
+	root, src := fixture(t)
+	src.list = func(model.Profile) ([]model.Screenshot, []string) {
+		return slices.Repeat([]model.Screenshot{{AppID: 1, TakenAt: &now}}, 4), nil
+	}
+	src.load = func(model.Profile, uint32) (model.AchievementSet, []string) {
+		var set model.AchievementSet
+		for i := range 12 {
+			set.Items = append(set.Items, model.Achievement{ID: string(rune('a' + i)), Unlocked: true,
+				UnlockedAt: ptr(now.Add(time.Duration(i) * time.Hour)), Description: strings.Repeat("森", descriptionLimit+1)})
+		}
+		return set, nil
+	}
+	for args, want := range map[string]int{"game 1": 3, "game Fox --unlock-limit 10 --descriptions": 10, "game 1 --unlock-limit 1": 1, "game 1 --unlock-limit 100": 12} {
+		g := executeWith(t, root, src, args)["game"].(map[string]any)
+		unlocks := g["unlocks"].([]any)
+		if len(unlocks) != want || len(g["screenshots"].([]any)) != 3 || g["more_screenshots"] != 1.0 || (want < 12 && g["more_unlocks"] != float64(12-want)) {
+			t.Fatal(args, g)
+		}
+		first := unlocks[0].(map[string]any)
+		if first["achievement_id"] != "l" {
+			t.Fatal(first)
+		}
+		if strings.Contains(args, "--descriptions") {
+			if first["description_truncated"] != true || first["description"] != strings.Repeat("森", descriptionLimit) {
+				t.Fatal(first)
+			}
+		} else if first["description"] != nil || first["description_truncated"] != nil {
+			t.Fatal(first)
+		}
 	}
 }

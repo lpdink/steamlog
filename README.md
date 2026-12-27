@@ -25,19 +25,23 @@ steamlog brief --since 7d
 | 想做什么 | 命令 |
 | --- | --- |
 | 查看本地数据概况 | `steamlog overview` |
+| 从最新本地游戏活动回溯七天 | `steamlog brief --anchor latest --since 7d` |
 | 找游戏及 App ID | `steamlog games --query "星港巡航"` |
 | 找缺少游玩证据的本地候选 | `steamlog games --unplayed` |
 | 按完整名称或 App ID 查看单款游戏 | `steamlog game "星港巡航"` 或 `steamlog game 4242000001` |
+| 一次查看最多 10 个解锁及其条件 | `steamlog game "星港巡航" --unlock-limit 10 --descriptions` |
 | 查看最近玩过的游戏 | `steamlog recent` |
 | 查看最近解锁的成就 | `steamlog achievements --since 7d` |
 | 查看某款游戏的截图时间 | `steamlog screenshots --game 4242000001` |
 | 按时间查看本地活动 | `steamlog timeline` |
 
-表中的游戏名和 App ID 均为虚构示例。`game` 按名称精确匹配，忽略大小写。名称不完整、重名或未命中时，可用 `games --query` 找 App ID。`achievements`、`screenshots` 和 `timeline` 的 `--game` 接受 App ID。筛选和分页选项见各子命令的 `--help`。
+表中的游戏名和 App ID 均为虚构示例。`game` 默认展示 3 个解锁，省略描述。`--unlock-limit` 可设为 1 到 100，不影响截图数量。`game` 按名称精确匹配，忽略大小写。名称不完整、重名或未命中时，可用 `games --query` 找 App ID。`achievements`、`screenshots` 和 `timeline` 的 `--game` 接受 App ID。筛选和分页选项见各子命令的 `--help`。
 
 ## 如何理解结果
 
-- `brief` 空窗时先看 `empty_reason`。`outside_window` 表示最近的带日期证据早于所查窗口，可参照 `latest_available_at` 和 `hint` 按需扩大时间范围。`no_dated_evidence` 表示本地缓存没有可用的带日期证据。`brief` 的成就和截图预览受 `--since` 限制，`last_unlock_at`、`last_capture_at` 和 `last_played` 则可能早于窗口。
+- `overview` 中的 `installed` 和 `with_play_record` 都统计 `games` 与 `unknown_type` 两类记录。
+- `brief` 默认从当前时间回溯。`--anchor latest` 以最后游玩、解锁和本地截图中的最新时间为准，只接受 `7d` 等相对跨度。按 `since` 和 `anchor_at` 标明的日期解读，窗口可能早于本周。
+- `brief` 空窗时先看 `empty_reason`。`outside_window` 表示最近的带日期证据早于所查窗口，可参照 `latest_available_at` 和 `hint` 回看此前的活动。`no_dated_evidence` 表示本地缓存没有可用的带日期证据。`brief` 的成就和截图预览受 `--since` 限制，`last_unlock_at`、`last_capture_at` 和 `last_played` 则可能早于窗口。
 - `last_played` 是单个时间点。总时长和 Steam 缓存的近两周时长都是汇总值，独立于 `--since`。若最后游玩已超过 14 天，非零的近两周时长会显示为 `null`。成就和截图可以提供进度线索，剧情和逐次会话仍需其他证据。
 - 本机缓存可能过时或不完整，未知值可能为 `null` 或省略。若条目标记为 `machine_only: true`，表示它仅由本机安装记录发现，未找到所选账号的记录。受保护的许可缓存无法用于核验购买状态。`games --unplayed` 只提供缺少本地游玩证据的候选，`0` 与未知有别，游玩历史、购买状态和可玩性仍需确认。
 

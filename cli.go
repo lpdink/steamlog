@@ -18,9 +18,9 @@ const help = `Usage: steamlog [--root DIR] [--account ID] COMMAND [options]
 Read local Steam caches offline. Commands return one compact JSON document.
 
   overview        Confirmed games, unknown app types and latest LastPlayed
-  brief           Recent games, unlocks and screenshots (default --since 7d)
+  brief           Recent activity (default --since 7d, optional --anchor latest)
   games           Find games with --query TEXT, --installed or --unplayed
-  game APPID|NAME Inspect one app by numeric ID or exact name (ignore case)
+  game APPID|NAME Inspect one app, optionally --unlock-limit 10 --descriptions
   recent          Latest LastPlayed per game, newest first
   achievements    Cached unlocks, optionally --game APPID or --since 7d
   screenshots     Local captures, optionally --game APPID or --paths
@@ -36,7 +36,10 @@ type options struct {
 	command, root, account, query string
 	installed, unplayed, paths    bool
 	appID                         uint32
-	gameName                      string
+	gameName, anchor              string
+	span                          time.Duration
+	unlockLimit                   int
+	descriptions                  bool
 	now                           time.Time
 	since                         *time.Time
 	limit, offset                 int
@@ -98,7 +101,7 @@ func parse(args []string, out io.Writer, now time.Time) (options, error) {
 	switch o.command {
 	case "overview":
 		limit = 5
-		summary = "Local records split into confirmed games and apps of unknown type. Both contribute to other counts and recent results."
+		summary = "Counts for installed and with_play_record include both games and unknown_type records."
 	case "games":
 		summary = "Games and unknown app types by default. --query searches all app types unless --unplayed is set.\n--unplayed lists machine_only installations last. Use game APPID for details."
 		fs.StringVar(&o.query, "query", "", "case-insensitive name substring or exact app ID")
@@ -108,13 +111,16 @@ func parse(args []string, out io.Writer, now time.Time) (options, error) {
 		summary = "One LastPlayed timestamp per game, newest first. Steam does not supply a session log here."
 	case "game":
 		usage = `game APPID|"NAME" [options]`
-		summary = "Use a numeric ID or a case-insensitive exact name. Quote names with spaces.\nShows up to three unlocks and captures each. Find IDs with games --query TEXT."
+		summary = "Use a numeric ID or a case-insensitive exact name. Quote names with spaces.\nShows up to three captures. Find IDs with games --query TEXT."
+		fs.IntVar(&o.unlockLimit, "unlock-limit", 3, "maximum unlocks to preview (1-100)")
+		fs.BoolVar(&o.descriptions, "descriptions", false, "include cached unlock descriptions (up to 512 characters each)")
 		if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 			id, args = args[0], args[1:]
 		}
 	case "brief":
 		limit, since = 5, "7d"
-		summary = "Games by latest dated evidence. Preview up to three unlocks and captures each within the window.\nIf empty, check empty_reason and latest_available_at before widening --since."
+		summary = "Games by latest dated evidence. Preview up to three unlocks and captures each within the window.\nCheck since and anchor_at for dates. --anchor latest may show a historical week."
+		fs.StringVar(&o.anchor, "anchor", "now", "now or latest play, unlock or capture (latest requires a relative --since such as 7d)")
 	case "achievements", "screenshots", "timeline":
 		fs.StringVar(&id, "game", "", "restrict to one `APPID` (find IDs with games --query TEXT)")
 		switch o.command {
@@ -153,6 +159,12 @@ func parse(args []string, out io.Writer, now time.Time) (options, error) {
 	if o.command != "game" && (o.limit < 1 || o.limit > 100 || o.offset < 0) {
 		return o, errors.New("--limit must be 1-100 and --offset nonnegative")
 	}
+	if o.command == "game" && (o.unlockLimit < 1 || o.unlockLimit > 100) {
+		return o, errors.New("--unlock-limit must be 1-100")
+	}
+	if o.command == "brief" && o.anchor != "now" && o.anchor != "latest" {
+		return o, errors.New("--anchor must be now or latest")
+	}
 	var empty string
 	fs.Visit(func(f *flag.Flag) {
 		if f.Value.String() == "" {
@@ -171,7 +183,12 @@ func parse(args []string, out io.Writer, now time.Time) (options, error) {
 		}
 		o.appID = uint32(n)
 	}
-	if since != "" {
+	if o.anchor == "latest" {
+		o.span = relativeSpan(since)
+		if o.span <= 0 {
+			return o, errors.New("--anchor latest requires a relative --since such as 7d or 24h. Dates are unsupported")
+		}
+	} else if since != "" {
 		t, err := cutoff(since, now)
 		if err != nil {
 			return o, err
@@ -187,14 +204,22 @@ func cutoff(value string, now time.Time) (time.Time, error) {
 			return t.UTC(), nil
 		}
 	}
+	if d := relativeSpan(value); d > 0 {
+		return now.Add(-d).UTC(), nil
+	}
+	return time.Time{}, errors.New("invalid --since (use 7d, 24h, YYYY-MM-DD or RFC3339)")
+}
+
+func relativeSpan(value string) time.Duration {
 	if days, ok := strings.CutSuffix(value, "d"); ok {
 		n, err := strconv.ParseUint(days, 10, 32)
 		if err == nil {
 			value = strconv.FormatUint(n*24, 10) + "h"
 		}
 	}
-	if d, err := time.ParseDuration(value); err == nil && d > 0 {
-		return now.Add(-d).UTC(), nil
+	d, err := time.ParseDuration(value)
+	if err != nil {
+		return 0
 	}
-	return time.Time{}, errors.New("invalid --since (use 7d, 24h, YYYY-MM-DD or RFC3339)")
+	return d
 }

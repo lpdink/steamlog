@@ -22,7 +22,7 @@ type result map[string]any
 
 func report(o options, p model.Profile, src sources) (result, error) {
 	r := result{"command": o.command}
-	if o.since != nil {
+	if o.since != nil && o.command != "brief" {
 		r["since"] = o.since
 	}
 	games, warnings := profile.Games(p)
@@ -174,6 +174,9 @@ func (o options) notes() []string {
 	if o.command == "brief" || o.command == "game" {
 		notes = append(notes, "last_unlock_at and last_capture_at use all dated local records, even outside --since.")
 	}
+	if o.anchor == "latest" {
+		notes = append(notes, "The window ends at the latest dated local game activity. It may be older than this week.")
+	}
 	if o.unplayed {
 		notes = append(notes, "Candidates only. Verify play history and access. Null playtime is unknown, 0 is recorded zero.")
 	}
@@ -215,14 +218,16 @@ func positive(n *int) bool { return n != nil && *n > 0 }
 
 func dated(t, since *time.Time) bool { return t != nil && (since == nil || !t.Before(*since)) }
 
-func page[T any](r result, o options, rows []T) {
+func page[T any](r result, o options, rows []T) []T {
 	start := min(o.offset, len(rows))
 	end := start + min(o.limit, len(rows)-start)
 	r["matched"], r["offset"], r["limit"] = len(rows), o.offset, o.limit
-	r["items"] = append([]T{}, rows[start:end]...)
+	items := append([]T{}, rows[start:end]...)
+	r["items"] = items
 	if end < len(rows) {
 		r["next_offset"] = end
 	}
+	return items
 }
 
 // Keep repeated source warnings bounded, including across large game libraries.

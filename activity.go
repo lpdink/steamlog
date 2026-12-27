@@ -55,17 +55,16 @@ func activity(r result, o options, games []model.Game, shots map[uint32][]model.
 		undatedShots += undated
 		if o.command == "brief" || o.command == "game" {
 			d.Latest = later(g.LastPlayed, later(d.LastUnlock, d.LastCapture))
-			latest = later(latest, d.Latest)
-			if o.command == "brief" && !dated(d.Latest, o.since) {
-				continue
-			}
-			d.Unlocks, d.MoreUnlocks = preview(d.Unlocks)
-			d.Screenshots, d.MoreScreenshots = preview(d.Screenshots)
 			if o.command == "game" {
+				d.Unlocks, d.MoreUnlocks = preview(d.Unlocks, o.unlockLimit)
+				d.Screenshots, d.MoreScreenshots = preview(d.Screenshots, 3)
 				r["game"] = d
 				return
 			}
-			details = append(details, d)
+			latest = later(latest, d.Latest)
+			if dated(d.Latest, o.since) {
+				details = append(details, d)
+			}
 			continue
 		}
 		if o.appID != 0 && o.command != "screenshots" {
@@ -89,22 +88,47 @@ func activity(r result, o options, games []model.Game, shots map[uint32][]model.
 		r["undated_screenshots"] = undatedShots
 	}
 	if o.command == "brief" {
-		slices.SortFunc(details, func(a, b detail) int {
-			return cmp.Or(b.Latest.Compare(*a.Latest), cmp.Compare(a.AppID, b.AppID))
-		})
-		page(r, o, details)
-		if len(details) == 0 {
-			r["latest_available_at"] = latest
-			r["empty_reason"] = "no_dated_evidence"
-			if latest != nil {
-				r["empty_reason"] = "outside_window"
-				r["hint"] = "Try brief --since " + latest.UTC().Format(time.RFC3339)
-			}
-		}
+		brief(r, o, details, latest)
 		return
 	}
 	slices.SortFunc(events, compareEvents)
 	page(r, o, events)
+}
+
+func brief(r result, o options, details []detail, latest *time.Time) {
+	anchor := &o.now
+	if o.anchor == "latest" {
+		anchor = latest
+		// The final cutoff is known only after visiting every game once.
+		if latest != nil {
+			start := latest.Add(-o.span)
+			o.since = &start
+			details = slices.DeleteFunc(details, func(d detail) bool { return d.Latest.Before(start) })
+		}
+	}
+	r["anchor"], r["anchor_at"], r["since"] = o.anchor, anchor, o.since
+	slices.SortFunc(details, func(a, b detail) int {
+		return cmp.Or(b.Latest.Compare(*a.Latest), cmp.Compare(a.AppID, b.AppID))
+	})
+	items := page(r, o, details)
+	for i := range items {
+		d := &items[i]
+		if o.anchor == "latest" {
+			before := func(e event) bool { return !dated(e.At, o.since) }
+			d.Unlocks = slices.DeleteFunc(d.Unlocks, before)
+			d.Screenshots = slices.DeleteFunc(d.Screenshots, before)
+		}
+		d.Unlocks, d.MoreUnlocks = preview(d.Unlocks, 3)
+		d.Screenshots, d.MoreScreenshots = preview(d.Screenshots, 3)
+	}
+	if len(details) == 0 {
+		r["latest_available_at"] = latest
+		r["empty_reason"] = "no_dated_evidence"
+		if latest != nil {
+			r["empty_reason"] = "outside_window"
+			r["hint"] = "Try brief --anchor latest --since 7d for the seven days ending at the last recorded activity."
+		}
+	}
 }
 
 func later(a, b *time.Time) *time.Time {
@@ -126,7 +150,7 @@ func (o options) evidence(g model.Game, shots []model.Screenshot, load func(uint
 				continue
 			}
 			e := event{At: a.UnlockedAt, AchievementID: a.ID, AchievementName: a.Name}
-			if o.command == "achievements" {
+			if o.command == "achievements" || o.descriptions {
 				e.Description, e.DescriptionTruncated = shortDescription(a.Description)
 			}
 			d.Unlocks = append(d.Unlocks, e)
@@ -164,12 +188,12 @@ func shortDescription(text string) (string, bool) {
 }
 
 func (o options) include(t *time.Time) bool {
-	return dated(t, o.since) || (o.since == nil && o.command != "timeline")
+	return dated(t, o.since) || (o.since == nil && o.command != "timeline" && o.command != "brief")
 }
 
-func preview(items []event) ([]event, int) {
+func preview(items []event, limit int) ([]event, int) {
 	slices.SortFunc(items, compareEvents)
-	n := min(3, len(items))
+	n := min(limit, len(items))
 	return append([]event{}, items[:n]...), len(items) - n
 }
 
