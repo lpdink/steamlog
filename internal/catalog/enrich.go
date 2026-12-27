@@ -30,10 +30,13 @@ func Enrich(p model.Profile, games map[uint32]model.Game) []string {
 	if !complete {
 		warnings = append(warnings, "catalog: incomplete Steam library scan, some install states unknown")
 	}
-	for id := range installed {
-		g := games[id]
+	for id, name := range installed {
+		g, exists := games[id]
+		if !exists {
+			g.MachineOnly = true
+		}
 		if g.Name == "" {
-			g.Name = installed[id]
+			g.Name = name
 		}
 		games[id] = g
 	}
@@ -96,8 +99,10 @@ func cacheIDs(root *os.Root, dir, prefix, suffix string, games map[uint32]model.
 	entries, err := fs.ReadDir(root.FS(), dir)
 	for _, entry := range entries {
 		id := fileID(entry.Name(), prefix, suffix)
-		if _, exists := games[id]; id != 0 && !exists && entry.Type().IsRegular() {
-			games[id] = model.Game{AppID: id}
+		if id != 0 && entry.Type().IsRegular() {
+			g := games[id]
+			g.AppID, g.MachineOnly = id, false
+			games[id] = g
 		}
 	}
 	return err == nil || os.IsNotExist(err)

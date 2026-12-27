@@ -148,8 +148,6 @@ func (d decoder) record(id uint32, app *App) error {
 			seenID = true
 			continue
 		}
-		if err := app.field(path, key, v); err != nil {
-			return err
-		}
+		app.field(path, key, v)
 	}
 }

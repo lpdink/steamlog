@@ -152,3 +152,30 @@ func TestAccountIsolation(t *testing.T) {
 		t.Fatal("followed a link to a different account")
 	}
 }
+
+func TestMachineOnly(t *testing.T) {
+	p := model.Profile{Root: t.TempDir(), Account: "42"}
+	put(t, p.Root, "userdata/42/config/librarycache/12.json", "")
+	put(t, p.Root, "appcache/stats/UserGameStats_42_13.bin", "")
+	put(t, p.Root, "userdata/43/config/librarycache/14.json", "")
+	put(t, p.Root, "appcache/stats/UserGameStats_43_14.bin", "")
+	put(t, p.Root, "appcache/appinfo.vdf", appFile(39).String())
+	for id := 11; id <= 14; id++ {
+		manifest(t, p.Root, id, "4")
+	}
+	games := map[uint32]model.Game{11: {}}
+	for range 2 {
+		Enrich(p, games)
+		for id := uint32(11); id <= 14; id++ {
+			g := games[id]
+			if g.Installed == nil || !*g.Installed || g.Owned != nil || g.MachineOnly != (id == 14) {
+				t.Errorf("app %d: %+v", id, g)
+			}
+		}
+	}
+	put(t, p.Root, "userdata/42/config/librarycache/14.json", "")
+	Enrich(p, games)
+	if games[14].MachineOnly {
+		t.Error("account cache did not clear machine-only flag")
+	}
+}

@@ -10,65 +10,26 @@ import (
 // App holds product metadata. Missing fields are left unset. Type is the
 // original Steam type (Game, DLC, Tool, Demo, etc.), not inferred from usage.
 type App struct {
-	Name, Type, Developer, Publisher  string
-	OSList, ReleaseState              string
-	ReleaseDate, Parent               uint32
-	Genres, Tags                      []uint32
-	OnlyWhenInstalled, OnlyOnPlatform bool
+	Name, Type, Developer string
+	Genres                []uint32
 }
 
-func (a App) IsGame() bool { return strings.EqualFold(a.Type, "game") }
-
-func (a *App) field(path []string, key string, v value) error {
-	if len(path) == 1 && path[0] == "extended" {
+func (a *App) field(path []string, key string, v value) {
+	switch {
+	case len(path) == 1 && path[0] == "extended" && strings.EqualFold(key, "developer"):
+		a.Developer = v.text
+	case len(path) == 1 && path[0] == "common":
 		switch strings.ToLower(key) {
-		case "developer":
-			a.Developer = v.text
-		case "publisher":
-			a.Publisher = v.text
-		case "validoslist":
-			if a.OSList == "" {
-				a.OSList = v.text
-			}
-		case "visibleonlywheninstalled":
-			a.OnlyWhenInstalled = v.num == 1 || v.text == "1"
+		case "name":
+			a.Name = v.text
+		case "type":
+			a.Type = v.text
 		}
-	}
-	if len(path) == 0 || path[0] != "common" {
-		return nil
-	}
-	if len(path) == 2 && (path[1] == "genres" || path[1] == "store_tags") {
-		n, err := v.uint32()
-		if err != nil {
-			return err
-		}
-		if path[1] == "genres" {
+	case len(path) == 2 && path[0] == "common" && path[1] == "genres":
+		if n, err := v.uint32(); err == nil {
 			a.Genres = append(a.Genres, n)
-		} else {
-			a.Tags = append(a.Tags, n)
 		}
 	}
-	if len(path) != 1 {
-		return nil
-	}
-	var err error
-	switch strings.ToLower(key) {
-	case "name":
-		a.Name = v.text
-	case "type":
-		a.Type = v.text
-	case "oslist":
-		a.OSList = v.text
-	case "releasestate":
-		a.ReleaseState = v.text
-	case "steam_release_date":
-		a.ReleaseDate, err = v.uint32()
-	case "parent":
-		a.Parent, err = v.uint32()
-	case "visibleonlyonavailableplatforms":
-		a.OnlyOnPlatform = v.num == 1 || v.text == "1"
-	}
-	return err
 }
 
 // ReadApps parses appinfo v39-v41. On error only complete preceding records
