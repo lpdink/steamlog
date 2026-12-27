@@ -89,6 +89,11 @@ func fixture(t *testing.T) (string, sources) {
 func execute(t *testing.T, args string) map[string]any {
 	t.Helper()
 	root, src := fixture(t)
+	return executeWith(t, root, src, args)
+}
+
+func executeWith(t *testing.T, root string, src sources, args string) map[string]any {
+	t.Helper()
 	argv := append([]string{"--root", root}, strings.Fields(args)...)
 	argv = append(argv, "--account", account)
 	var out, stderr bytes.Buffer
@@ -98,7 +103,7 @@ func execute(t *testing.T, args string) map[string]any {
 	if code != 0 || stderr.Len() > 0 || strings.Count(text, "\n") != 1 || json.Unmarshal(out.Bytes(), &got) != nil {
 		t.Fatalf("%s: exit %d, stdout %q, stderr %q", args, code, text, stderr.String())
 	}
-	if strings.Contains(text, account) || strings.Contains(text, root) || strings.Contains(text, "private") != strings.Contains(args, "--paths") {
+	if strings.Contains(text, account) || strings.Contains(text, root) || strings.Contains(text, "private") && !strings.Contains(args, "--paths") {
 		t.Fatalf("unexpected privacy result: %s", text)
 	}
 	return got
@@ -154,7 +159,7 @@ func TestGames(t *testing.T) {
 	rows(t, execute(t, "games --installed --unplayed"), 3)
 	rows(t, execute(t, "games --query fOX"), 1)
 	rows(t, execute(t, "games --query 8"), 8)
-	rows(t, execute(t, "games --query Tool"))
+	rows(t, execute(t, "games --query Tool"), 2)
 	g := execute(t, "game 1")["game"].(map[string]any)
 	if g["last_unlock_at"] == nil || g["last_capture_at"] == nil || len(g["unlocks"].([]any)) != 3 || len(g["screenshots"].([]any)) != 2 {
 		t.Fatal(g)
@@ -177,7 +182,7 @@ func TestOverviewAndRecent(t *testing.T) {
 }
 
 func TestEventStreams(t *testing.T) {
-	rows(t, execute(t, "timeline --since 7d"), 8, 1, 1, 1, 9)
+	rows(t, execute(t, "timeline --since 7d"), 2, 8, 1, 1, 1, 9)
 	events := rows(t, execute(t, "timeline --game 1"), 1, 1, 1, 1)
 	for i, kind := range []string{"screenshot", "last_played", "achievement", "achievement"} {
 		if events[i]["type"] != kind || events[i]["at"] == nil {
@@ -339,5 +344,110 @@ func TestExactGameName(t *testing.T) {
 		} else if code != 0 || !strings.Contains(out.String(), `"app_id":1`) {
 			t.Fatal(code, &out, &stderr)
 		}
+	}
+}
+
+func TestCandidateEvidence(t *testing.T) {
+	root, src := fixture(t)
+	enrich, load := src.enrich, src.load
+	src.enrich = func(p model.Profile, games map[uint32]model.Game) []string {
+		issues := enrich(p, games)
+		games[10] = model.Game{AppID: 10, HasPlayEvidence: true}
+		games[11] = model.Game{AppID: 11}
+		games[12] = model.Game{AppID: 12}
+		games[13] = model.Game{AppID: 13, Name: "Aardvark", MachineOnly: true, Installed: ptr(true)}
+		games[14] = model.Game{AppID: 14, Type: "Tool"}
+		return issues
+	}
+	src.load = func(p model.Profile, id uint32) (model.AchievementSet, []string) {
+		if id == 11 {
+			return model.AchievementSet{HasUnlockEvidence: true}, []string{"conflict"}
+		}
+		return load(p, id)
+	}
+	src.list = func(model.Profile) ([]model.Screenshot, []string) {
+		return []model.Screenshot{
+			{AppID: 12, IndexOnly: true, TakenAt: &now, Path: "private.jpg"},
+			{AppID: 15, IndexOnly: true, TakenAt: &now},
+		}, []string{"missing image"}
+	}
+	query := func(args string) map[string]any { return executeWith(t, root, src, args) }
+	items := rows(t, query("games --unplayed"), 3, 4, 13)
+	if items[2]["machine_only"] != true || items[2]["owned"] != nil {
+		t.Fatal(items)
+	}
+	if counts := query("overview")["local_records"].(map[string]any); counts["with_play_record"] != 5.0 {
+		t.Fatal(counts)
+	}
+	rows(t, query("games --query 14 --unplayed"))
+	rows(t, query("games --query 15"))
+	rows(t, query("screenshots --paths"))
+	rows(t, query("timeline --game 12"))
+	g := query("game 12")["game"].(map[string]any)
+	if g["last_capture_at"] != nil || len(g["screenshots"].([]any)) != 0 {
+		t.Fatal(g)
+	}
+}
+
+func TestLookupDiagnostics(t *testing.T) {
+	root, src := fixture(t)
+	lookup := func(args string) string {
+		t.Helper()
+		var out, stderr bytes.Buffer
+		argv := append([]string{"--root", root}, strings.Fields(args)...)
+		code := run(argv, &out, &stderr, src, now)
+		text := stderr.String()
+		if code != 1 || out.Len() != 0 || len(text) > 180 || strings.Contains(text, root) || strings.Contains(text, account) || strings.Contains(text, "private") {
+			t.Fatal(code, &out, text)
+		}
+		return text
+	}
+	if text := lookup("game 999"); strings.Contains(text, "incomplete") || !strings.Contains(text, "not found") {
+		t.Fatal(text)
+	}
+	path := filepath.Join(root, "userdata", account, "config", "localconfig.vdf")
+	if err := os.WriteFile(path, []byte(`"UserLocalConfigStore" { "private"`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if text := lookup("game 999"); !strings.Contains(text, "localconfig") || strings.Contains(text, "catalog") {
+		t.Fatal(text)
+	}
+	src.list = func(model.Profile) ([]model.Screenshot, []string) {
+		return nil, []string{root, account, strings.Repeat("private", 1000)}
+	}
+	src.enrich = func(model.Profile, map[uint32]model.Game) []string { return []string{"catalog unavailable"} }
+	for _, args := range []string{"game private", "screenshots --game 999", "achievements --game 999", "timeline --game 999"} {
+		if text := lookup(args); !strings.Contains(text, "localconfig, catalog, screenshots") {
+			t.Fatal(text)
+		}
+	}
+}
+
+func TestDemoEventsAndDescriptionLimit(t *testing.T) {
+	root, src := fixture(t)
+	src.enrich = func(_ model.Profile, games map[uint32]model.Game) []string {
+		g := games[1]
+		g.Type, g.Name = "Demo", "Sample"
+		games[1] = g
+		return nil
+	}
+	prefix := strings.Repeat("🌱", descriptionLimit)
+	src.load = func(_ model.Profile, id uint32) (model.AchievementSet, []string) {
+		if id != 1 {
+			return model.AchievementSet{}, nil
+		}
+		return model.AchievementSet{Items: []model.Achievement{
+			{ID: "a", Unlocked: true, UnlockedAt: &now, Description: prefix + strings.Repeat("森", 65536)},
+			{ID: "b", Unlocked: true, UnlockedAt: &now, Description: prefix},
+		}}, nil
+	}
+	query := func(args string) map[string]any { return executeWith(t, root, src, args) }
+	rows(t, query("games --query Sample"), 1)
+	rows(t, query("games --query 1"), 1)
+	rows(t, query("screenshots"), 8, 1, 1)
+	rows(t, query("timeline --since 7d"), 1, 1, 2, 8, 1, 1)
+	items := rows(t, query("achievements"), 1, 1)
+	if items[0]["description"] != prefix || items[0]["description_truncated"] != true || items[1]["description"] != prefix || items[1]["description_truncated"] != nil {
+		t.Fatal("unexpected Unicode truncation or marker")
 	}
 }

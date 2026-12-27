@@ -30,10 +30,15 @@ func report(o options, p model.Profile, src sources) (result, error) {
 	add := func(source string, issues []string) { diag.add(source, issues, p.Account) }
 	add("localconfig", warnings)
 	byApp := make(map[uint32][]model.Screenshot)
+	indexOnly := make(map[uint32]bool)
 	if o.command != "recent" {
 		shots, issues := src.list(p)
 		add("screenshots", issues)
 		for _, shot := range shots {
+			if shot.IndexOnly {
+				indexOnly[shot.AppID] = true
+				continue
+			}
 			byApp[shot.AppID] = append(byApp[shot.AppID], shot)
 			if _, ok := games[shot.AppID]; !ok {
 				games[shot.AppID] = model.Game{AppID: shot.AppID}
@@ -45,7 +50,7 @@ func report(o options, p model.Profile, src sources) (result, error) {
 	selected := o.selectGames(games)
 	if o.gameName != "" {
 		if len(selected) == 0 {
-			return nil, errors.New("no exact game name match, try games --query TEXT")
+			return nil, diag.notFound("no exact game name match")
 		}
 		if len(selected) > 1 {
 			return nil, errors.New("multiple games have this name, use games --query TEXT and game APPID")
@@ -54,7 +59,7 @@ func report(o options, p model.Profile, src sources) (result, error) {
 	}
 	if o.appID != 0 {
 		if len(selected) == 0 {
-			return nil, errors.New("app not found in local records, try games --query TEXT")
+			return nil, diag.notFound("app not found in local records")
 		}
 		r["app_id"] = o.appID
 	}
@@ -79,14 +84,20 @@ func report(o options, p model.Profile, src sources) (result, error) {
 	case "games":
 		if o.unplayed {
 			selected = slices.DeleteFunc(selected, func(g model.Game) bool {
-				if playRecord(g) || len(byApp[g.AppID]) > 0 {
+				if playRecord(g) || indexOnly[g.AppID] || len(byApp[g.AppID]) > 0 {
 					return true
 				}
 				set := load(g.AppID)
-				return positive(set.Unlocked) || len(set.Items) > 0
+				return set.HasUnlockEvidence || positive(set.Unlocked) || len(set.Items) > 0
 			})
 		}
 		slices.SortFunc(selected, func(a, b model.Game) int {
+			if o.unplayed && a.MachineOnly != b.MachineOnly {
+				if a.MachineOnly {
+					return 1
+				}
+				return -1
+			}
 			if (a.Name == "") != (b.Name == "") {
 				return cmp.Compare(len(b.Name), len(a.Name))
 			}
@@ -121,13 +132,15 @@ func report(o options, p model.Profile, src sources) (result, error) {
 func (o options) selectGames(games map[uint32]model.Game) []model.Game {
 	var selected []model.Game
 	query := strings.ToLower(o.query)
+	allTypes := o.command == "screenshots" || o.command == "achievements" || o.command == "timeline" ||
+		(o.command == "games" && query != "" && !o.unplayed)
 	twoWeeksAgo := o.now.Add(-14 * 24 * time.Hour)
 	for _, g := range games {
 		if o.appID != 0 {
 			if g.AppID != o.appID {
 				continue
 			}
-		} else if g.Type != "" && !strings.EqualFold(g.Type, "game") {
+		} else if !allTypes && g.Type != "" && !strings.EqualFold(g.Type, "game") {
 			continue
 		}
 		if o.gameName != "" && !strings.EqualFold(g.Name, o.gameName) {
@@ -195,7 +208,7 @@ func overview(games []model.Game) result {
 }
 
 func playRecord(g model.Game) bool {
-	return g.LastPlayed != nil || positive(g.PlaytimeMinutes) || positive(g.Playtime2WeeksMinutes)
+	return g.HasPlayEvidence || g.LastPlayed != nil || positive(g.PlaytimeMinutes) || positive(g.Playtime2WeeksMinutes)
 }
 
 func positive(n *int) bool { return n != nil && *n > 0 }
@@ -216,8 +229,9 @@ func page[T any](r result, o options, rows []T) {
 type diagnostics map[string]*sourceInfo
 
 type sourceInfo struct {
-	Warnings int      `json:"warnings"`
-	Examples []string `json:"examples,omitempty"`
+	Warnings   int      `json:"warnings"`
+	Examples   []string `json:"examples,omitempty"`
+	incomplete bool
 }
 
 func (d diagnostics) add(source string, issues []string, account string) {
@@ -227,6 +241,10 @@ func (d diagnostics) add(source string, issues []string, account string) {
 	s := d[source]
 	s.Warnings += len(issues)
 	for _, issue := range issues {
+		// Routine license and empty-index notices do not explain a lookup failure.
+		if !(source == "catalog" && strings.Contains(issue, "ownership unknown")) && issue != "Steam screenshot index is empty" {
+			s.incomplete = true
+		}
 		if len(issue) > 160 || strings.Contains(issue, account) || strings.ContainsAny(issue, "/\\\r\n") || slices.Contains(s.Examples, issue) {
 			continue
 		}
@@ -234,4 +252,18 @@ func (d diagnostics) add(source string, issues []string, account string) {
 		slices.Sort(s.Examples)
 		s.Examples = s.Examples[:min(2, len(s.Examples))]
 	}
+}
+
+// Only report fixed source names on stderr, never raw warnings or query text.
+func (d diagnostics) notFound(message string) error {
+	var sources []string
+	for _, name := range []string{"localconfig", "catalog", "screenshots"} {
+		if info := d[name]; info != nil && info.incomplete {
+			sources = append(sources, name)
+		}
+	}
+	if len(sources) > 0 {
+		message += " (incomplete sources: " + strings.Join(sources, ", ") + ")"
+	}
+	return errors.New(message + ", try games --query TEXT")
 }
