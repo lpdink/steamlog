@@ -11,18 +11,18 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/lpdink/steamlog/internal/model"
 	"github.com/lpdink/steamlog/internal/vdf"
 )
 
-type imageKey struct {
-	appID uint32
-	name  string
-}
+const indexFile = "screenshots.vdf"
 
-// List returns local screenshots newest first, with warnings about incomplete caches.
-// Screenshot paths are available to the caller but excluded from the model's JSON.
+type screenshotIndex map[uint32]map[string]time.Time
+
+// List returns local screenshots and dated index-only evidence, newest first.
+// Only local images have paths, which are excluded from the model's JSON.
 func List(p model.Profile) ([]model.Screenshot, []string) {
 	if p.Root == "" || steamID(p.Account) == 0 {
 		return nil, []string{"Steam screenshot profile is invalid"}
@@ -50,7 +50,7 @@ func List(p model.Profile) ([]model.Screenshot, []string) {
 		cache = dir
 	}
 
-	// Index entries supply times for discovered images, never paths to open.
+	// Local paths come from directory entries, even when the index supplies the time.
 	index, indexWarning := readIndex(cache)
 	shots, scanWarning := scan(cache, index)
 	var warnings []string
@@ -59,7 +59,18 @@ func List(p model.Profile) ([]model.Screenshot, []string) {
 			warnings = append(warnings, warning)
 		}
 	}
-	if len(index) > 0 {
+	missing := false
+	for appID, entries := range index {
+		missing = missing || len(entries) > 0
+		for _, stamp := range entries {
+			if !stamp.IsZero() {
+				shots = append(shots, model.Screenshot{
+					AppID: appID, TakenAt: &stamp, TimeSource: indexFile, IndexOnly: true,
+				})
+			}
+		}
+	}
+	if missing {
 		warnings = append(warnings, "Some indexed Steam screenshots have no matching local image")
 	}
 
@@ -82,17 +93,16 @@ func List(p model.Profile) ([]model.Screenshot, []string) {
 	return shots, warnings
 }
 
-func readIndex(cache *os.Root) (map[imageKey]time.Time, string) {
-	const name = "screenshots.vdf"
+func readIndex(cache *os.Root) (screenshotIndex, string) {
 	const unreadable = "Steam screenshot index could not be read safely"
-	info, err := cache.Lstat(name)
+	info, err := cache.Lstat(indexFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, "Steam screenshot index is missing"
 	}
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, unreadable
 	}
-	file, err := cache.Open(name)
+	file, err := cache.Open(indexFile)
 	if err != nil {
 		return nil, unreadable
 	}
@@ -113,7 +123,7 @@ func readIndex(cache *os.Root) (map[imageKey]time.Time, string) {
 		return nil, "Steam screenshot index is damaged"
 	}
 
-	index := make(map[imageKey]time.Time)
+	index := make(screenshotIndex)
 	invalid := false
 	for _, group := range groups {
 		if group.Object != nil && strings.EqualFold(group.Key, "shortcutnames") {
@@ -131,15 +141,19 @@ func readIndex(cache *os.Root) (map[imageKey]time.Time, string) {
 				invalid = true
 				continue
 			}
-			key := imageKey{appID: appID, name: name}
+			entries := index[appID]
+			if entries == nil {
+				entries = make(map[string]time.Time)
+				index[appID] = entries
+			}
 			creation, _ := row.Object.String("creation")
 			seconds, err := strconv.ParseUint(creation, 10, 32)
 			var stamp time.Time
 			if err == nil && seconds > 0 {
 				stamp = time.Unix(int64(seconds), 0).UTC()
 			}
-			if previous, ok := index[key]; !ok || stamp.After(previous) {
-				index[key] = stamp
+			if previous, ok := entries[name]; !ok || stamp.After(previous) {
+				entries[name] = stamp
 			}
 		}
 	}
@@ -165,7 +179,7 @@ func indexedName(app, filename string) string {
 	return filename
 }
 
-func scan(cache *os.Root, index map[imageKey]time.Time) ([]model.Screenshot, string) {
+func scan(cache *os.Root, index screenshotIndex) ([]model.Screenshot, string) {
 	shots := make([]model.Screenshot, 0)
 	remote, err := openDir(cache, "remote")
 	if errors.Is(err, fs.ErrNotExist) {
@@ -187,7 +201,7 @@ func scan(cache *os.Root, index map[imageKey]time.Time) ([]model.Screenshot, str
 			continue
 		}
 		var err error
-		shots, err = scanApp(remote, app.Name(), appID, index, shots)
+		shots, err = scanApp(remote, app.Name(), appID, index[appID], shots)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			incomplete = true
 		}
@@ -198,7 +212,13 @@ func scan(cache *os.Root, index map[imageKey]time.Time) ([]model.Screenshot, str
 	return shots, ""
 }
 
-func scanApp(remote *os.Root, name string, appID uint32, index map[imageKey]time.Time, shots []model.Screenshot) ([]model.Screenshot, error) {
+type caseMatch struct {
+	position int
+	info     fs.FileInfo
+	exact    bool
+}
+
+func scanApp(remote *os.Root, name string, appID uint32, index map[string]time.Time, shots []model.Screenshot) ([]model.Screenshot, error) {
 	app, err := openDir(remote, name)
 	if err != nil {
 		return shots, err
@@ -215,6 +235,7 @@ func scanApp(remote *os.Root, name string, appID uint32, index map[imageKey]time
 		return shots, err
 	}
 	var skipped error
+	matches := make(map[string]caseMatch)
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !imageName(name) {
@@ -230,18 +251,56 @@ func scanApp(remote *os.Root, name string, appID uint32, index map[imageKey]time
 			continue
 		}
 
-		key := imageKey{appID: appID, name: name}
-		stamp := index[key]
-		delete(index, key)
+		stamp, exact := index[name]
+		delete(index, name)
+		if len(index) > 0 {
+			folded := foldName(name)
+			if _, found := matches[folded]; found {
+				matches[folded] = caseMatch{}
+			} else {
+				matches[folded] = caseMatch{position: len(shots), info: info, exact: exact}
+			}
+		}
 		shot := model.Screenshot{AppID: appID, Path: filepath.Join(images.Name(), name)}
 		if !stamp.IsZero() {
-			shot.TakenAt, shot.TimeSource = &stamp, "screenshots.vdf"
+			shot.TakenAt, shot.TimeSource = &stamp, indexFile
 		} else if stamp = info.ModTime().UTC(); !stamp.IsZero() {
 			shot.TakenAt, shot.TimeSource = &stamp, "file_mtime"
 		}
 		shots = append(shots, shot)
 	}
+	matchCaseAliases(images, index, matches, shots)
 	return shots, skipped
+}
+
+func matchCaseAliases(images *os.Root, index map[string]time.Time, matches map[string]caseMatch, shots []model.Screenshot) {
+	for name, stamp := range index {
+		match := matches[foldName(name)]
+		if match.info == nil {
+			continue
+		}
+		// The index name is a validated basename. Only a metadata lookup can
+		// establish that the volume resolves it to the same enumerated image.
+		info, err := images.Lstat(name)
+		if err != nil || !info.Mode().IsRegular() || !os.SameFile(info, match.info) {
+			continue
+		}
+		delete(index, name)
+		shot := &shots[match.position]
+		if !match.exact && !stamp.IsZero() && (shot.TimeSource != indexFile || stamp.After(*shot.TakenAt)) {
+			shot.TakenAt, shot.TimeSource = &stamp, indexFile
+		}
+	}
+}
+
+// Use the lowest rune in each simple case-folding cycle as the lookup key.
+func foldName(name string) string {
+	return strings.Map(func(r rune) rune {
+		for next := unicode.SimpleFold(r); next > r; next = unicode.SimpleFold(r) {
+			r = next
+		}
+		return unicode.SimpleFold(r)
+	}, name)
 }
 
 var errUnsafeEntry = errors.New("unsafe screenshot cache entry")
