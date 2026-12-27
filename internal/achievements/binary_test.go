@@ -51,7 +51,7 @@ func TestReadBinary(t *testing.T) {
 		obj("5", num("data", 1)+obj("AchievementTimes", num("0", 1700000001))))
 	dir := fixture(t, cache, definitions)
 	got, err := ReadBinary(dir, 123, 42, "schinese")
-	want := []BinaryUnlock{{"A", "甲", 1700000000}, {"B", "", 1700000001}, {"C", "17", 0}}
+	want := []BinaryUnlock{{"A", "甲", "", 1700000000}, {"B", "", "", 1700000001}, {"C", "17", "", 0}}
 	if err != nil || !got.HasAchievementData || got.Total != 5 || !slices.Equal(got.Unlocked, want) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
