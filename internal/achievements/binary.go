@@ -5,9 +5,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
-	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,9 +19,10 @@ type BinaryStats struct {
 }
 
 type BinaryUnlock struct {
-	ID         string // Steam achievement API name.
-	Name       string
-	UnlockedAt int64 // Unix seconds, or zero if the time is unknown.
+	ID          string // Steam achievement API name.
+	Name        string
+	Description string
+	UnlockedAt  int64 // Unix seconds, or zero if the time is unknown.
 }
 
 var (
@@ -38,9 +37,16 @@ func ReadBinary(dir string, accountID, appID uint32, language string) (BinarySta
 	if accountID == 0 || appID == 0 {
 		return BinaryStats{}, errInvalid
 	}
-	account := strconv.FormatUint(uint64(accountID), 10)
-	app := strconv.FormatUint(uint64(appID), 10)
-	user, err := readKV(filepath.Join(dir, "UserGameStats_"+account+"_"+app+".bin"))
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return BinaryStats{}, errors.Unwrap(err)
+	}
+	defer root.Close()
+	return readBinary(root, strconv.FormatUint(uint64(accountID), 10), strconv.FormatUint(uint64(appID), 10), language)
+}
+
+func readBinary(dir *os.Root, account, app, language string) (BinaryStats, error) {
+	user, err := readKV(dir, "UserGameStats_"+account+"_"+app+".bin")
 	if err != nil {
 		return BinaryStats{}, err
 	}
@@ -53,7 +59,7 @@ func ReadBinary(dir string, accountID, appID uint32, language string) (BinarySta
 	}
 	delete(cache, "PendingChanges")
 	delete(cache, "crc")
-	schema, err := readKV(filepath.Join(dir, "UserGameStatsSchema_"+app+".bin"))
+	schema, err := readKV(dir, "UserGameStatsSchema_"+app+".bin")
 	if err != nil {
 		return BinaryStats{}, err
 	}
@@ -114,12 +120,13 @@ func matchStats(stats, cache object, language string) (BinaryStats, error) {
 				return BinaryStats{}, errInvalid
 			}
 			delete(times, bit)
-			names := def.child("display").child("name")
-			name := names.label(language)
-			if name == "" {
-				name = names.label("english")
-			}
-			result.Unlocked = append(result.Unlocked, BinaryUnlock{id, name, int64(stamp)})
+			display := def.child("display")
+			result.Unlocked = append(result.Unlocked, BinaryUnlock{
+				ID:          id,
+				Name:        display.child("name").localized(language),
+				Description: display.child("desc").localized(language),
+				UnlockedAt:  int64(stamp),
+			})
 		}
 		if mask != 0 || len(times) != 0 {
 			return BinaryStats{}, errInvalid
@@ -151,27 +158,17 @@ func (o object) label(language string) string {
 	return ""
 }
 
-func readKV(path string) (object, error) {
-	// Avoid including account IDs and local paths in errors.
-	info, err := os.Lstat(path)
+func (o object) localized(language string) string {
+	if text := o.label(language); text != "" {
+		return text
+	}
+	return o.label("english")
+}
+
+func readKV(dir *os.Root, path string) (object, error) {
+	b, err := readCache(dir, path)
 	if err != nil {
-		return nil, errors.Unwrap(err)
-	}
-	const limit = 8 << 20
-	if !info.Mode().IsRegular() || info.Size() > limit {
-		return nil, errInvalid
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, errors.Unwrap(err)
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return nil, errors.New("cannot read Steam stats cache")
-	}
-	if len(b) > limit {
-		return nil, errInvalid
+		return nil, err
 	}
 	d := decoder{data: b}
 	root, err := d.object(0)
