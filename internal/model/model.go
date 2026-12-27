@@ -20,13 +20,16 @@ type Game struct {
 	PlaytimeMinutes       *int       `json:"playtime_minutes"`
 	Playtime2WeeksMinutes *int       `json:"playtime_2_weeks_minutes"`
 	LastPlayed            *time.Time `json:"last_played"`
+	HasPlayEvidence       bool       `json:"-"`
+	MachineOnly           bool       `json:"machine_only,omitempty"`
 }
 
 type AchievementSet struct {
-	Total    *int          `json:"total"`
-	Unlocked *int          `json:"unlocked"`
-	Complete bool          `json:"complete"`
-	Items    []Achievement `json:"items"`
+	Total             *int          `json:"total"`
+	Unlocked          *int          `json:"unlocked"`
+	Complete          bool          `json:"complete"`
+	Items             []Achievement `json:"items"`
+	HasUnlockEvidence bool          `json:"-"`
 }
 
 type Achievement struct {
@@ -42,4 +45,5 @@ type Screenshot struct {
 	TakenAt    *time.Time `json:"taken_at"`
 	TimeSource string     `json:"time_source,omitempty"`
 	Path       string     `json:"-"`
+	IndexOnly  bool       `json:"-"`
 }

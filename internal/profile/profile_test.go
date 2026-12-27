@@ -48,6 +48,30 @@ func TestOpenAccount(t *testing.T) {
 	}
 }
 
+func TestOpenRejectsDuplicateSelectionFields(t *testing.T) {
+	root := t.TempDir()
+	mkdir(t, root, "userdata", "42")
+	mkdir(t, root, "userdata", "43")
+	a, b := steamIDBase+42, steamIDBase+43
+	for _, tc := range []struct{ name, data string }{
+		{"users objects", recentUsers(42) + strings.Replace(recentUsers(43), `"users"`, `"UsErS"`, 1)},
+		{"users object and scalar", recentUsers(42) + ` "Users" "unexpected"`},
+		{"conflicting flags", fmt.Sprintf(`users { %d { MostRecent 1 mostrecent 0 } %d { MostRecent 0 MOSTRECENT 1 } }`, a, b)},
+		{"identical flags", fmt.Sprintf(`users { %d { MostRecent 1 mostrecent 1 } }`, a)},
+		{"repeated account", fmt.Sprintf(`users { %d { MostRecent 1 } %d { MostRecent 0 } }`, a, a)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeFile(t, root, tc.data, "config", "loginusers.vdf")
+			if p, err := Open(root, ""); err == nil || !strings.Contains(err.Error(), "--account") {
+				t.Errorf("automatic Open = %#v, %v; want an ambiguity error", p, err)
+			}
+			if p, err := Open(root, "43"); err != nil || p.Account != "43" {
+				t.Errorf("explicit Open = %#v, %v; want account 43", p, err)
+			}
+		})
+	}
+}
+
 func TestDefaultRoot(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("XDG_DATA_HOME applies to Linux Steam installations")

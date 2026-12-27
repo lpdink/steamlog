@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lpdink/steamlog/internal/model"
@@ -68,20 +69,27 @@ func appRecords(apps vdf.Object, games map[uint32]model.Game) (map[uint32]model.
 			malformed++
 			continue
 		}
-		game := model.Game{
-			AppID:                 appID,
-			PlaytimeMinutes:       minutes(app.Object, "Playtime", &badPlaytime),
-			Playtime2WeeksMinutes: minutes(app.Object, "Playtime2wks", &badRecentPlaytime),
-			LastPlayed:            lastPlayed(app.Object, &badLastPlayed),
-		}
-		if previous, exists := games[appID]; exists {
-			c := conflicts[appID]
-			game.PlaytimeMinutes = mergeField(previous.PlaytimeMinutes, game.PlaytimeMinutes, &c.playtime)
-			game.Playtime2WeeksMinutes = mergeField(previous.Playtime2WeeksMinutes, game.Playtime2WeeksMinutes, &c.recentPlaytime)
-			game.LastPlayed = mergeField(previous.LastPlayed, game.LastPlayed, &c.lastPlayed)
-			if c.playtime || c.recentPlaytime || c.lastPlayed {
-				conflicts[appID] = c
+		game := games[appID]
+		game.AppID = appID
+		c := conflicts[appID]
+		for _, field := range app.Object {
+			switch {
+			case strings.EqualFold(field.Key, "Playtime"):
+				value := minutes(field, &badPlaytime)
+				game.HasPlayEvidence = game.HasPlayEvidence || (value != nil && *value > 0)
+				game.PlaytimeMinutes = mergeField(game.PlaytimeMinutes, value, &c.playtime)
+			case strings.EqualFold(field.Key, "Playtime2wks"):
+				value := minutes(field, &badRecentPlaytime)
+				game.HasPlayEvidence = game.HasPlayEvidence || (value != nil && *value > 0)
+				game.Playtime2WeeksMinutes = mergeField(game.Playtime2WeeksMinutes, value, &c.recentPlaytime)
+			case strings.EqualFold(field.Key, "LastPlayed"):
+				value := lastPlayed(field, &badLastPlayed)
+				game.HasPlayEvidence = game.HasPlayEvidence || value != nil
+				game.LastPlayed = mergeField(game.LastPlayed, value, &c.lastPlayed)
 			}
+		}
+		if c.playtime || c.recentPlaytime || c.lastPlayed {
+			conflicts[appID] = c
 		}
 		games[appID] = game
 	}
@@ -127,8 +135,8 @@ func appRecordID(key string) uint32 {
 	return 0
 }
 
-func minutes(app vdf.Object, key string, invalid *int) *int {
-	value, ok := appNumber(app, key, strconv.IntSize-1, invalid)
+func minutes(field vdf.Entry, invalid *int) *int {
+	value, ok := appNumber(field, strconv.IntSize-1, invalid)
 	if !ok {
 		return nil
 	}
@@ -136,9 +144,9 @@ func minutes(app vdf.Object, key string, invalid *int) *int {
 	return &minutes
 }
 
-func lastPlayed(app vdf.Object, invalid *int) *time.Time {
+func lastPlayed(field vdf.Entry, invalid *int) *time.Time {
 	const lastJSONSecond = 253402300799 // 9999-12-31T23:59:59Z
-	value, ok := appNumber(app, "LastPlayed", 64, invalid)
+	value, ok := appNumber(field, 64, invalid)
 	if !ok || value == 0 {
 		return nil
 	}
@@ -150,13 +158,9 @@ func lastPlayed(app vdf.Object, invalid *int) *time.Time {
 	return &played
 }
 
-func appNumber(app vdf.Object, key string, bits int, invalid *int) (uint64, bool) {
-	entry, present := app.Lookup(key)
-	if !present {
-		return 0, false
-	}
-	value, ok := decimal(entry.Text, bits)
-	if entry.Object != nil || !ok {
+func appNumber(field vdf.Entry, bits int, invalid *int) (uint64, bool) {
+	value, ok := decimal(field.Text, bits)
+	if field.Object != nil || !ok {
 		*invalid += 1
 		return 0, false
 	}

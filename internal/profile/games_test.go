@@ -53,6 +53,58 @@ func TestGames(t *testing.T) {
 			t.Errorf("unknown fields on app %d = %#v", id, got)
 		}
 	}
+	for _, id := range []uint32{6, 9, 1 << 31, 1<<32 - 1} {
+		if !games[id].HasPlayEvidence {
+			t.Errorf("app %d lost positive play evidence", id)
+		}
+	}
+	for _, id := range []uint32{7, 8} {
+		if games[id].HasPlayEvidence {
+			t.Errorf("app %d has evidence from an unknown or invalid value", id)
+		}
+	}
+}
+
+func TestGamesRepeatedPlayFields(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, appConfig(`
+		41 { Playtime 0 playTIME 31 }
+		41 { Playtime 0 }
+		42 { Playtime2wks 2 playtime2WKS 1 }
+		43 { LastPlayed 1700000000 lastplayed 1700000001 }
+		44 { Playtime 0 PLAYTIME 0 LastPlayed 0 }
+		45 {}
+		46 { Playtime 0 playtime 0 Playtime {} }
+		47 { Playtime 5 playtime 5 }
+	`), "userdata", "42", "config", "localconfig.vdf")
+	p, err := Open(root, "42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	games, warnings := Games(p)
+	if got := strings.Join(warnings, "\n"); got != "localconfig: 3 app records with conflicting play fields\nlocalconfig: 1 invalid Playtime values" {
+		t.Errorf("unexpected warnings: %v", warnings)
+	}
+	for _, id := range []uint32{41, 42, 43} {
+		if !games[id].HasPlayEvidence {
+			t.Errorf("app %d lost positive play evidence", id)
+		}
+	}
+	if games[41].PlaytimeMinutes != nil || games[42].Playtime2WeeksMinutes != nil || games[43].LastPlayed != nil {
+		t.Errorf("conflicting play fields should be unknown: %v", games)
+	}
+	if minutes := games[47].PlaytimeMinutes; minutes == nil || *minutes != 5 {
+		t.Errorf("matching duplicates lost their value: %v", minutes)
+	}
+	for _, id := range []uint32{44, 46} {
+		got := games[id]
+		if got.HasPlayEvidence || got.PlaytimeMinutes == nil || *got.PlaytimeMinutes != 0 || got.LastPlayed != nil {
+			t.Errorf("app %d should retain zero without positive evidence: %#v", id, got)
+		}
+	}
+	if got := games[45]; got.AppID != 45 || got.HasPlayEvidence || got.PlaytimeMinutes != nil || got.Playtime2WeeksMinutes != nil || got.LastPlayed != nil {
+		t.Errorf("app 45 should have unknown play fields and no evidence: %#v", got)
+	}
 }
 
 func TestGamesSourceAvailability(t *testing.T) {
