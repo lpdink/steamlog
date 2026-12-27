@@ -126,13 +126,137 @@ func TestListCacheStates(t *testing.T) {
 	}
 	t.Run("missing local images", func(t *testing.T) {
 		p, cache := fixture(t)
-		writeFile(t, cache, "screenshots.vdf", `"screenshots" { "20" { "0" { "filename" "missing.jpg" "creation" "200" } } }`)
+		writeFile(t, cache, "screenshots.vdf", `
+			"screenshots" {
+				"20" { "0" { "filename" "20/screenshots/missing.jpg" "creation" "200" } }
+				"21" { "0" { "filename" "undated.jpg" } }
+				"22" { "0" { "filename" "bad-time.jpg" "creation" "0" } }
+				"23" { "0" { "filename" "../outside.jpg" "creation" "300" } }
+			}`)
 		shots, warnings := List(p)
-		want := []string{"Steam screenshot image directory is missing", "Some indexed Steam screenshots have no matching local image"}
-		if len(shots) != 0 || !reflect.DeepEqual(warnings, want) {
+		want := []string{
+			"Steam screenshot index contains invalid or unsupported entries",
+			"Steam screenshot image directory is missing",
+			"Some indexed Steam screenshots have no matching local image",
+		}
+		if len(shots) != 1 || !reflect.DeepEqual(warnings, want) {
 			t.Fatalf("got %d screenshots, warnings %q", len(shots), warnings)
 		}
+		shot := shots[0]
+		if shot.AppID != 20 || !shot.IndexOnly || shot.Path != "" || shot.TimeSource != "screenshots.vdf" ||
+			shot.TakenAt == nil || shot.TakenAt.Unix() != 200 {
+			t.Errorf("unexpected index-only evidence: %+v", shot)
+		}
 	})
+}
+
+func TestListMatchesCaseOnVolume(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		exactEntry    string
+		foldedTime    int64
+		sensitiveTime int64
+	}{
+		{"case variant", "", 300, 900},
+		{"exact spelling wins", `"1" { "filename" "shot.jpg" "creation" "200" }`, 200, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, cache := fixture(t)
+			writeFile(t, cache, "screenshots.vdf", `
+				"screenshots" { "20" {
+					"0" { "filename" "shot.JPG" "creation" "300" }
+					`+tc.exactEntry+`
+				} }`)
+			path := writeImage(t, cache, "20/screenshots/shot.jpg", 900)
+			alias := filepath.Join(filepath.Dir(path), "shot.JPG")
+			aliasInfo, err := os.Lstat(alias)
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			info, err := os.Lstat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			shots, warnings := List(p)
+			var local, evidence model.Screenshot
+			for _, shot := range shots {
+				if shot.IndexOnly {
+					evidence = shot
+				} else {
+					local = shot
+				}
+			}
+			if local.Path != path || local.TakenAt == nil {
+				t.Fatalf("expected the enumerated local path and time, got %+v", shots)
+			}
+			if aliasInfo != nil && os.SameFile(info, aliasInfo) {
+				t.Log("both spellings resolve to the same file")
+				if len(shots) != 1 || len(warnings) != 0 || local.TimeSource != "screenshots.vdf" || local.TakenAt.Unix() != tc.foldedTime {
+					t.Fatalf("got %d screenshots, warnings %q, local %+v", len(shots), warnings, local)
+				}
+				return
+			}
+			source := "file_mtime"
+			if tc.exactEntry != "" {
+				source = "screenshots.vdf"
+			}
+			want := []string{"Some indexed Steam screenshots have no matching local image"}
+			if len(shots) != 2 || !reflect.DeepEqual(warnings, want) || local.TimeSource != source || local.TakenAt.Unix() != tc.sensitiveTime {
+				t.Fatalf("got %d screenshots, warnings %q, local %+v", len(shots), warnings, local)
+			}
+			if !evidence.IndexOnly || evidence.Path != "" || evidence.TakenAt == nil || evidence.TakenAt.Unix() != 300 {
+				t.Errorf("expected separate index-only evidence, got %+v", evidence)
+			}
+		})
+	}
+}
+
+func TestListKeepsCaseVariantsDistinct(t *testing.T) {
+	p, cache := fixture(t)
+	lower := writeImage(t, cache, "20/screenshots/shot.jpg", 900)
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(lower), "shot.JPG")); !os.IsNotExist(err) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Skip("volume does not distinguish filename case")
+	}
+	upper := writeImage(t, cache, "20/screenshots/shot.JPG", 800)
+	writeFile(t, cache, "screenshots.vdf", `
+		"screenshots" { "20" {
+			"0" { "filename" "shot.jpg" "creation" "200" }
+			"1" { "filename" "shot.JpG" "creation" "100" }
+		} }`)
+	shots, warnings := List(p)
+	want := []string{"Some indexed Steam screenshots have no matching local image"}
+	if len(shots) != 3 || !reflect.DeepEqual(warnings, want) {
+		t.Fatalf("got %d screenshots, warnings %q", len(shots), warnings)
+	}
+	if shots[0].Path != upper || shots[0].TimeSource != "file_mtime" ||
+		shots[1].Path != lower || shots[1].TimeSource != "screenshots.vdf" || !shots[2].IndexOnly || shots[2].Path != "" {
+		t.Errorf("expected two distinct local images and one pathless index record, got %+v", shots)
+	}
+}
+
+func TestListRejectsCaseAliasSymlink(t *testing.T) {
+	p, cache := fixture(t)
+	path := writeImage(t, cache, "20/screenshots/shot.jpg", 900)
+	alias := filepath.Join(filepath.Dir(path), "shot.JPG")
+	if _, err := os.Lstat(alias); !os.IsNotExist(err) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Skip("volume does not distinguish filename case")
+	}
+	symlink(t, "shot.jpg", alias)
+	writeFile(t, cache, "screenshots.vdf", `"screenshots" { "20" { "0" { "filename" "shot.JPG" "creation" "200" } } }`)
+	shots, warnings := List(p)
+	want := []string{"Some Steam screenshot image entries could not be read safely", "Some indexed Steam screenshots have no matching local image"}
+	if len(shots) != 2 || !reflect.DeepEqual(warnings, want) {
+		t.Fatalf("got %d screenshots, warnings %q", len(shots), warnings)
+	}
+	if shots[0].Path != path || shots[0].TimeSource != "file_mtime" || !shots[1].IndexOnly || shots[1].Path != "" {
+		t.Errorf("expected the local image and pathless evidence, got %+v", shots)
+	}
 }
 
 func TestListRejectsInjectedIndexPaths(t *testing.T) {
