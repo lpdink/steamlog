@@ -10,7 +10,12 @@ import (
 )
 
 func merge(lib libraryStats, stats BinaryStats) (model.AchievementSet, bool) {
-	set := model.AchievementSet{Total: lib.Total, Unlocked: lib.Unlocked}
+	// A conflict can invalidate the exact count without erasing evidence of play.
+	set := model.AchievementSet{
+		Total:             lib.Total,
+		Unlocked:          lib.Unlocked,
+		HasUnlockEvidence: lib.Unlocked != nil && *lib.Unlocked > 0,
+	}
 	var conflict, countConflict bool
 	if stats.Total > 0 {
 		if set.Total != nil && *set.Total != stats.Total {
@@ -30,6 +35,7 @@ func merge(lib libraryStats, stats BinaryStats) (model.AchievementSet, bool) {
 	locked := make(map[string]bool)
 	badTime := make(map[string]bool)
 	add := func(id, name, desc string, stamp int64) {
+		set.HasUnlockEvidence = true
 		item := byID[id]
 		item.ID, item.Unlocked = id, true
 		item.Name = cmp.Or(item.Name, name)
