@@ -103,7 +103,7 @@ func TestLoadZeroAndUnknown(t *testing.T) {
 				writeStats(t, p, tc.binary)
 			}
 			set, w := Load(p, 42)
-			if len(w) != 0 || set.Complete != tc.knownCount ||
+			if len(w) != 0 || set.HasUnlockEvidence || set.Complete != tc.knownCount ||
 				(set.Total != nil) != tc.knownTotal || (set.Unlocked != nil) != tc.knownCount ||
 				(set.Unlocked != nil && *set.Unlocked != 0) || set.Items == nil || len(set.Items) != 0 {
 				t.Fatalf("got %+v, %v", set, w)
@@ -128,7 +128,7 @@ func TestLoadConflict(t *testing.T) {
 			writeLibrary(t, p, section(tc.fields))
 			writeStats(t, p, user(obj("1", num("data", 1)+obj("AchievementTimes", num("0", 10)))))
 			set, w := Load(p, 42)
-			if len(w) != 1 || set.Complete || (set.Total != nil) != tc.total ||
+			if len(w) != 1 || !set.HasUnlockEvidence || set.Complete || (set.Total != nil) != tc.total ||
 				(set.Unlocked != nil) != tc.count || len(set.Items) == 0 || (set.Items[0].UnlockedAt != nil) != tc.stamp {
 				t.Fatalf("got %+v, %v", set, w)
 			}
@@ -145,7 +145,7 @@ func TestLoadFallbackAndPrivacy(t *testing.T) {
 		t.Fatalf("got %+v, %v", set, w)
 	}
 	other := model.Profile{Root: p.Root, Account: "456"}
-	if set, w := Load(other, 42); len(w) != 0 || set.Total != nil || len(set.Items) != 0 {
+	if set, w := Load(other, 42); len(w) != 0 || set.HasUnlockEvidence || set.Total != nil || len(set.Items) != 0 {
 		t.Fatalf("cross-account data: %+v, %v", set, w)
 	}
 	for _, account := range []string{"../123", "0123", "0", ""} {
@@ -188,12 +188,39 @@ func TestLoadInconsistentLibrary(t *testing.T) {
 
 func TestAccountLink(t *testing.T) {
 	p := testProfile(t)
-	writeLibrary(t, p, section(`"nTotal":1,"nAchieved":0`))
+	writeLibrary(t, p, section(`"nTotal":1,"nAchieved":1`))
 	if err := os.Symlink(p.Account, filepath.Join(p.Root, "userdata", "456")); err != nil {
 		t.Skip("symlinks unavailable")
 	}
 	p.Account = "456"
-	if set, w := Load(p, 42); set.Total != nil || set.Complete || len(w) != 1 {
+	if set, w := Load(p, 42); set.Total != nil || set.HasUnlockEvidence || set.Complete || len(w) != 1 {
 		t.Fatalf("followed account link: %+v, %v", set, w)
+	}
+}
+
+func TestUnlockEvidenceSurvivesCountConflict(t *testing.T) {
+	p := testProfile(t)
+	other := model.Profile{Root: p.Root, Account: "456"}
+	writeLibrary(t, p, section(`"nTotal":3,"nAchieved":2`))
+	writeStats(t, p, user(obj("1", num("data", 0))))
+	writeLibrary(t, other, section(`"nTotal":3,"nAchieved":0`))
+	writeStats(t, other, user(obj("1", num("data", 0))))
+
+	set, w := Load(p, 42)
+	if !set.HasUnlockEvidence || set.Unlocked != nil || set.Complete || len(set.Items) != 0 || len(w) != 1 {
+		t.Fatalf("conflicting count: %+v, %v", set, w)
+	}
+	set, w = Load(other, 42)
+	if set.HasUnlockEvidence || set.Unlocked == nil || *set.Unlocked != 0 || !set.Complete || len(w) != 0 {
+		t.Fatalf("other account: %+v, %v", set, w)
+	}
+}
+
+func TestUnlockEvidenceWithoutCount(t *testing.T) {
+	p := testProfile(t)
+	writeLibrary(t, p, section(`"vecHighlight":[{"strID":"A","bAchieved":true}]`))
+	set, w := Load(p, 42)
+	if !set.HasUnlockEvidence || set.Unlocked != nil || set.Complete || len(set.Items) != 1 || len(w) != 0 {
+		t.Fatalf("unlock without summary: %+v, %v", set, w)
 	}
 }
