@@ -1,5 +1,4 @@
-// Package catalog reads Steam's local product metadata. Neither cache is an
-// account inventory. Callers must supply independent evidence of a license.
+// Package catalog combines local Steam app metadata and installation records.
 package catalog
 
 import (
@@ -77,7 +76,7 @@ func (v value) uint32() (uint32, error) {
 
 type decoder struct {
 	*bufio.Reader
-	names []string // nil before appinfo v41 and in packageinfo
+	names []string // nil before appinfo v41
 }
 
 func (d decoder) key() (string, error) {
@@ -91,13 +90,11 @@ func (d decoder) key() (string, error) {
 	return d.names[i], nil
 }
 
-type visitor func(path []string, key string, v value) error
-
-func (d decoder) record(root, idKey string, id uint32, visit visitor) error {
+func (d decoder) record(id uint32, app *App) error {
 	if tag, err := d.ReadByte(); err != nil || tag != 0 {
 		return ErrInvalid
 	}
-	if key, err := d.key(); err != nil || key != root {
+	if key, err := d.key(); err != nil || key != "appinfo" {
 		return ErrInvalid
 	}
 	var stack [maxDepth]string
@@ -144,14 +141,14 @@ func (d decoder) record(root, idKey string, id uint32, visit visitor) error {
 		if err != nil {
 			return err
 		}
-		if len(path) == 0 && key == idKey {
+		if len(path) == 0 && key == "appid" {
 			if inner, err := v.uint32(); err != nil || inner != id || seenID {
 				return ErrInvalid
 			}
 			seenID = true
 			continue
 		}
-		if err := visit(path, key, v); err != nil {
+		if err := app.field(path, key, v); err != nil {
 			return err
 		}
 	}
