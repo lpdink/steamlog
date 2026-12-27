@@ -42,14 +42,22 @@ func report(o options, p model.Profile, src sources) (result, error) {
 	}
 	// Enrich after indexing captures so even screenshot-only games get names.
 	add("catalog", src.enrich(p, games))
+	selected := o.selectGames(games)
+	if o.gameName != "" {
+		if len(selected) == 0 {
+			return nil, errors.New("no exact game name match, try games --query TEXT")
+		}
+		if len(selected) > 1 {
+			return nil, errors.New("multiple games have this name, use games --query TEXT and game APPID")
+		}
+		o.appID = selected[0].AppID
+	}
 	if o.appID != 0 {
-		if _, ok := games[o.appID]; !ok {
+		if len(selected) == 0 {
 			return nil, errors.New("app not found in local records, try games --query TEXT")
 		}
 		r["app_id"] = o.appID
 	}
-
-	selected := o.selectGames(games)
 	r["notes"] = o.notes()
 
 	var coverage achievementCoverage
@@ -96,6 +104,12 @@ func report(o options, p model.Profile, src sources) (result, error) {
 		page(r, o, selected)
 	default:
 		activity(r, o, selected, byApp, load)
+		if o.command == "screenshots" && r["matched"] == 0 {
+			r["empty_reason"] = "no_match"
+			if diag["screenshots"].Warnings > 0 {
+				r["empty_reason"] = "incomplete_source"
+			}
+		}
 	}
 	if coverage.Checked > 0 && (o.appID == 0 || coverage.Undated > 0) {
 		r["achievement_coverage"] = coverage
@@ -107,6 +121,7 @@ func report(o options, p model.Profile, src sources) (result, error) {
 func (o options) selectGames(games map[uint32]model.Game) []model.Game {
 	var selected []model.Game
 	query := strings.ToLower(o.query)
+	twoWeeksAgo := o.now.Add(-14 * 24 * time.Hour)
 	for _, g := range games {
 		if o.appID != 0 {
 			if g.AppID != o.appID {
@@ -115,12 +130,18 @@ func (o options) selectGames(games map[uint32]model.Game) []model.Game {
 		} else if g.Type != "" && !strings.EqualFold(g.Type, "game") {
 			continue
 		}
+		if o.gameName != "" && !strings.EqualFold(g.Name, o.gameName) {
+			continue
+		}
 		if o.installed && (g.Installed == nil || !*g.Installed) {
 			continue
 		}
 		if query != "" && !strings.Contains(strings.ToLower(g.Name), query) &&
 			strconv.FormatUint(uint64(g.AppID), 10) != o.query {
 			continue
+		}
+		if positive(g.Playtime2WeeksMinutes) && g.LastPlayed != nil && g.LastPlayed.Before(twoWeeksAgo) {
+			g.Playtime2WeeksMinutes = nil
 		}
 		selected = append(selected, g)
 	}
@@ -133,6 +154,13 @@ func (o options) notes() []string {
 	if o.command != "screenshots" && o.command != "achievements" {
 		notes = append(notes, "LastPlayed marks one time per app. Session history unavailable.")
 	}
+	switch o.command {
+	case "overview", "games", "recent", "game", "brief":
+		notes = append(notes, "Steam caches two-week minutes independently of --since. Nonzero values become null if LastPlayed is over 14 days old.")
+	}
+	if o.command == "brief" || o.command == "game" {
+		notes = append(notes, "last_unlock_at and last_capture_at use all dated local records, even outside --since.")
+	}
 	if o.unplayed {
 		notes = append(notes, "Candidates only. Verify play history and access. Null playtime is unknown, 0 is recorded zero.")
 	}
@@ -143,9 +171,12 @@ func (o options) notes() []string {
 }
 
 func overview(games []model.Game) result {
-	var installed, played int
-	r := result{"games": len(games), "installed": nil, "with_play_record": nil}
+	var installed, played, unknown int
+	r := result{"installed": nil, "with_play_record": nil}
 	for _, g := range games {
+		if g.Type == "" {
+			unknown++
+		}
 		if g.Installed != nil {
 			if *g.Installed {
 				installed++
@@ -159,6 +190,7 @@ func overview(games []model.Game) result {
 			r["with_play_record"] = played
 		}
 	}
+	r["games"], r["unknown_type"] = len(games)-unknown, unknown
 	return r
 }
 

@@ -35,6 +35,8 @@ type event struct {
 type detail struct {
 	model.Game
 	Latest          *time.Time `json:"latest_evidence_at"`
+	LastUnlock      *time.Time `json:"last_unlock_at"`
+	LastCapture     *time.Time `json:"last_capture_at"`
 	Achievements    counts     `json:"achievements"`
 	Unlocks         []event    `json:"unlocks"`
 	MoreUnlocks     int        `json:"more_unlocks,omitempty"`
@@ -45,28 +47,28 @@ type detail struct {
 func activity(r result, o options, games []model.Game, shots map[uint32][]model.Screenshot, load func(uint32) model.AchievementSet) {
 	var events []event
 	var details []detail
+	var latest *time.Time
 	var undatedShots int
 	for _, g := range games {
-		totals, unlocks, captures, undated := o.evidence(g.AppID, shots[g.AppID], load)
+		d, undated := o.evidence(g, shots[g.AppID], load)
 		undatedShots += undated
 		if o.command == "brief" || o.command == "game" {
-			d := detail{Game: g, Achievements: totals}
-			if dated(g.LastPlayed, o.since) {
-				d.Latest = g.LastPlayed
+			d.Latest = later(g.LastPlayed, later(d.LastUnlock, d.LastCapture))
+			latest = later(latest, d.Latest)
+			if o.command == "brief" && !dated(d.Latest, o.since) {
+				continue
 			}
-			d.Unlocks, d.MoreUnlocks = d.preview(unlocks)
-			d.Screenshots, d.MoreScreenshots = d.preview(captures)
+			d.Unlocks, d.MoreUnlocks = preview(d.Unlocks)
+			d.Screenshots, d.MoreScreenshots = preview(d.Screenshots)
 			if o.command == "game" {
 				r["game"] = d
 				return
 			}
-			if d.Latest != nil {
-				details = append(details, d)
-			}
+			details = append(details, d)
 			continue
 		}
 		if o.appID != 0 && o.command != "screenshots" {
-			r["achievements"] = totals
+			r["achievements"] = d.Achievements
 		}
 		add := func(kind string, e event) {
 			e.AppID, e.Name, e.Type = g.AppID, g.Name, kind
@@ -75,10 +77,10 @@ func activity(r result, o options, games []model.Game, shots map[uint32][]model.
 		if o.command == "timeline" && dated(g.LastPlayed, o.since) {
 			add("last_played", event{At: g.LastPlayed})
 		}
-		for _, e := range unlocks {
+		for _, e := range d.Unlocks {
 			add("achievement", e)
 		}
-		for _, e := range captures {
+		for _, e := range d.Screenshots {
 			add("screenshot", e)
 		}
 	}
@@ -90,17 +92,35 @@ func activity(r result, o options, games []model.Game, shots map[uint32][]model.
 			return cmp.Or(b.Latest.Compare(*a.Latest), cmp.Compare(a.AppID, b.AppID))
 		})
 		page(r, o, details)
+		if len(details) == 0 {
+			r["latest_available_at"] = latest
+			r["empty_reason"] = "no_dated_evidence"
+			if latest != nil {
+				r["empty_reason"] = "outside_window"
+				r["hint"] = "Try brief --since " + latest.UTC().Format(time.RFC3339)
+			}
+		}
 		return
 	}
 	slices.SortFunc(events, compareEvents)
 	page(r, o, events)
 }
 
-func (o options) evidence(id uint32, shots []model.Screenshot, load func(uint32) model.AchievementSet) (totals counts, unlocks, captures []event, undatedShots int) {
+func later(a, b *time.Time) *time.Time {
+	if a == nil || b != nil && b.After(*a) {
+		return b
+	}
+	return a
+}
+
+func (o options) evidence(g model.Game, shots []model.Screenshot, load func(uint32) model.AchievementSet) (detail, int) {
+	d := detail{Game: g}
+	var undatedShots int
 	if o.command != "screenshots" {
-		set := load(id)
-		totals = counts{Unlocked: set.Unlocked, Total: set.Total, Complete: set.Complete}
+		set := load(g.AppID)
+		d.Achievements = counts{Unlocked: set.Unlocked, Total: set.Total, Complete: set.Complete}
 		for _, a := range set.Items {
+			d.LastUnlock = later(d.LastUnlock, a.UnlockedAt)
 			if !o.include(a.UnlockedAt) {
 				continue
 			}
@@ -108,11 +128,12 @@ func (o options) evidence(id uint32, shots []model.Screenshot, load func(uint32)
 			if o.command == "achievements" {
 				e.Description = a.Description
 			}
-			unlocks = append(unlocks, e)
+			d.Unlocks = append(d.Unlocks, e)
 		}
 	}
 	if o.command != "achievements" {
 		for _, shot := range shots {
+			d.LastCapture = later(d.LastCapture, shot.TakenAt)
 			if shot.TakenAt == nil {
 				undatedShots++
 			}
@@ -121,24 +142,19 @@ func (o options) evidence(id uint32, shots []model.Screenshot, load func(uint32)
 				if o.paths {
 					e.Path = shot.Path
 				}
-				captures = append(captures, e)
+				d.Screenshots = append(d.Screenshots, e)
 			}
 		}
 	}
-	return totals, unlocks, captures, undatedShots
+	return d, undatedShots
 }
 
 func (o options) include(t *time.Time) bool {
 	return dated(t, o.since) || (o.since == nil && o.command != "timeline")
 }
 
-func (d *detail) preview(items []event) ([]event, int) {
+func preview(items []event) ([]event, int) {
 	slices.SortFunc(items, compareEvents)
-	if len(items) > 0 {
-		if t := items[0].At; t != nil && (d.Latest == nil || t.After(*d.Latest)) {
-			d.Latest = t
-		}
-	}
 	n := min(3, len(items))
 	return append([]event{}, items[:n]...), len(items) - n
 }
