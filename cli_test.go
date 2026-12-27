@@ -32,7 +32,7 @@ func fixture(t *testing.T) (string, sources) {
 		"3" { "Playtime" "0" }
 		"4" {}
 		"5" { "Playtime2wks" "1" }
-		"6" { "LastPlayed" "1690000000" }
+		"6" { "LastPlayed" "1690000000" "Playtime2wks" "15" }
 		"7" { "Playtime" "1" }
 	} } } } }`
 	if err := os.WriteFile(filepath.Join(dir, "localconfig.vdf"), []byte(local), 0600); err != nil {
@@ -140,7 +140,10 @@ func TestBrief(t *testing.T) {
 	if items[0]["achievements"].(map[string]any)["total"] != nil || r["undated_screenshots"] != 1.0 {
 		t.Fatal(r)
 	}
-	rows(t, execute(t, "brief --since 30m"), 8, 1)
+	narrow := rows(t, execute(t, "brief --since 30m"), 8, 1)[1]
+	if narrow["last_unlock_at"] != u["at"] || len(narrow["unlocks"].([]any)) != 0 || narrow["last_capture_at"] != s["at"] {
+		t.Fatal(narrow)
+	}
 }
 
 func TestGames(t *testing.T) {
@@ -153,7 +156,7 @@ func TestGames(t *testing.T) {
 	rows(t, execute(t, "games --query 8"), 8)
 	rows(t, execute(t, "games --query Tool"))
 	g := execute(t, "game 1")["game"].(map[string]any)
-	if len(g["unlocks"].([]any)) != 3 || len(g["screenshots"].([]any)) != 2 {
+	if g["last_unlock_at"] == nil || g["last_capture_at"] == nil || len(g["unlocks"].([]any)) != 3 || len(g["screenshots"].([]any)) != 2 {
 		t.Fatal(g)
 	}
 }
@@ -161,10 +164,14 @@ func TestGames(t *testing.T) {
 func TestOverviewAndRecent(t *testing.T) {
 	r := execute(t, "overview --limit 1")
 	rows(t, r, 1)
-	if r["matched"] != 2.0 || r["next_offset"] != 1.0 || r["local_records"].(map[string]any)["games"] != 8.0 {
+	counts := r["local_records"].(map[string]any)
+	if r["matched"] != 2.0 || r["next_offset"] != 1.0 || counts["games"] != 7.0 || counts["unknown_type"] != 1.0 {
 		t.Fatal(r)
 	}
-	rows(t, execute(t, "recent --offset 1"), 6)
+	old := rows(t, execute(t, "recent --offset 1"), 6)[0]
+	if old["playtime_2_weeks_minutes"] != nil {
+		t.Fatal("stale two-week minutes", old)
+	}
 	rows(t, execute(t, "recent --since 1h"), 1)
 	rows(t, execute(t, "recent --offset 1000"))
 }
@@ -203,7 +210,7 @@ func TestHelpAndErrors(t *testing.T) {
 		"unknown", "--unknown", "game", "game -1", "game 0", "game 4294967296", "game 1 2",
 		"games --limit 101", "games --offset -1", "timeline --paths", "achievements --game=",
 		"brief --since 0d", "recent --since=", "recent --since 99999999999d",
-		"recent --limit private", "screenshots --game private",
+		"recent --limit private", "screenshots --game private", "achievements --game Fox",
 	} {
 		var out, stderr bytes.Buffer
 		if code := run(strings.Fields(args), &out, &stderr, sources{}, now); code != 2 || out.Len() != 0 || stderr.Len() == 0 || strings.Contains(stderr.String(), "private") {
@@ -242,9 +249,8 @@ func TestBoundedDiagnosticsAndPreview(t *testing.T) {
 	if d["test"].Warnings != 500 || !slices.Equal(d["test"].Examples, []string{"bad", "missing"}) {
 		t.Fatal(d["test"])
 	}
-	var game detail
 	items := []event{{}, {At: &now, AchievementID: "b"}, {At: &now, AchievementID: "a"}, {At: &now, AchievementID: "c"}}
-	preview, more := game.preview(items)
+	preview, more := preview(items)
 	if more != 1 || len(preview) != 3 || preview[0].AchievementID != "a" || preview[2].AchievementID != "c" {
 		t.Fatal(preview, more)
 	}
@@ -269,5 +275,69 @@ func TestMissingPlayData(t *testing.T) {
 	src.list = nil
 	if _, err := report(options{command: "recent", limit: 1}, p, src); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEmptyBrief(t *testing.T) {
+	root, src := fixture(t)
+	p := model.Profile{Root: root, Account: account}
+	// The latest evidence is an unlock for a game with no LastPlayed.
+	latest := now.Add(time.Hour)
+	src.load = func(_ model.Profile, id uint32) (model.AchievementSet, []string) {
+		if id == 9 {
+			return model.AchievementSet{Items: []model.Achievement{{UnlockedAt: &latest, Unlocked: true}}}, nil
+		}
+		return model.AchievementSet{}, nil
+	}
+	o, err := parse([]string{"brief"}, &bytes.Buffer{}, now.Add(8*24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := report(o, p, src)
+	if err != nil || r["matched"] != 0 || r["empty_reason"] != "outside_window" {
+		t.Fatal(r, err)
+	}
+	if !r["latest_available_at"].(*time.Time).Equal(latest) || !strings.Contains(r["hint"].(string), "--since") {
+		t.Fatal(r, err)
+	}
+	if r := execute(t, "brief --offset 99"); r["empty_reason"] != nil {
+		t.Fatal(r)
+	}
+	r = result{}
+	activity(r, o, nil, nil, nil)
+	if r["empty_reason"] != "no_dated_evidence" || r["hint"] != nil {
+		t.Fatal(r)
+	}
+}
+
+func TestEmptyScreenshots(t *testing.T) {
+	if r := execute(t, "screenshots --game 9"); r["empty_reason"] != "no_match" {
+		t.Fatal(r)
+	}
+	root, src := fixture(t)
+	src.list = func(model.Profile) ([]model.Screenshot, []string) { return nil, []string{"missing cache"} }
+	r, err := report(options{command: "screenshots"}, model.Profile{Root: root, Account: account}, src)
+	if err != nil || r["empty_reason"] != "incomplete_source" {
+		t.Fatal(r, err)
+	}
+}
+
+func TestExactGameName(t *testing.T) {
+	root, src := fixture(t)
+	for _, name := range []string{"Fox Run", "Fox"} {
+		src.enrich = func(_ model.Profile, games map[uint32]model.Game) []string {
+			games[1] = model.Game{AppID: 1, Name: "Fox Run"}
+			games[2] = model.Game{AppID: 2, Name: name}
+			return nil
+		}
+		var out, stderr bytes.Buffer
+		code := run([]string{"game", "fOx rUn", "--root", root}, &out, &stderr, src, now)
+		if name == "Fox Run" {
+			if code != 1 || out.Len() > 0 || !strings.Contains(stderr.String(), "games --query") {
+				t.Fatal(code, &out, &stderr)
+			}
+		} else if code != 0 || !strings.Contains(out.String(), `"app_id":1`) {
+			t.Fatal(code, &out, &stderr)
+		}
 	}
 }

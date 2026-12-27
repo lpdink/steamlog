@@ -17,10 +17,10 @@ const help = `Usage: steamlog [--root DIR] [--account ID] COMMAND [options]
 
 Read local Steam caches offline. Commands return one compact JSON document.
 
-  overview        Local game counts and latest LastPlayed records
+  overview        Confirmed games, unknown app types and latest LastPlayed
   brief           Recent games, unlocks and screenshots (default --since 7d)
   games           Find games with --query TEXT, --installed or --unplayed
-  game APPID      Inspect one local app, including achievement counts
+  game APPID|NAME Inspect one app by numeric ID or exact name (ignore case)
   recent          Latest LastPlayed per game, newest first
   achievements    Cached unlocks, optionally --game APPID or --since 7d
   screenshots     Local captures, optionally --game APPID or --paths
@@ -36,6 +36,8 @@ type options struct {
 	command, root, account, query string
 	installed, unplayed, paths    bool
 	appID                         uint32
+	gameName                      string
+	now                           time.Time
 	since                         *time.Time
 	limit, offset                 int
 }
@@ -75,7 +77,7 @@ func flags(o *options) *flag.FlagSet {
 }
 
 func parse(args []string, out io.Writer, now time.Time) (options, error) {
-	var o options
+	o := options{now: now}
 	fs := flags(&o)
 	if err := fs.Parse(args); err != nil && err != flag.ErrHelp {
 		return o, errors.New("invalid global option")
@@ -96,7 +98,7 @@ func parse(args []string, out io.Writer, now time.Time) (options, error) {
 	switch o.command {
 	case "overview":
 		limit = 5
-		summary = "Counts of local records plus a page of recently played games."
+		summary = "Local records split into confirmed games and apps of unknown type. Both contribute to other counts and recent results."
 	case "games":
 		summary = "Local games and unknown app types by name. Use game APPID for details."
 		fs.StringVar(&o.query, "query", "", "case-insensitive name substring or exact app ID")
@@ -105,21 +107,21 @@ func parse(args []string, out io.Writer, now time.Time) (options, error) {
 	case "recent":
 		summary = "One LastPlayed timestamp per game, newest first. Steam does not supply a session log here."
 	case "game":
-		usage = "game APPID [options]"
-		summary = "Show a local app and up to three latest unlocks and captures each. Find IDs with games --query TEXT."
+		usage = `game APPID|"NAME" [options]`
+		summary = "Use a numeric ID or a case-insensitive exact name. Quote names with spaces.\nShows up to three unlocks and captures each. Find IDs with games --query TEXT."
 		if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 			id, args = args[0], args[1:]
 		}
 	case "brief":
 		limit, since = 5, "7d"
-		summary = "Games by latest dated evidence. Preview up to three unlocks and captures each within the window."
+		summary = "Games by latest dated evidence. Preview up to three unlocks and captures each within the window.\nIf empty, check empty_reason and latest_available_at before widening --since."
 	case "achievements", "screenshots", "timeline":
 		fs.StringVar(&id, "game", "", "restrict to one `APPID` (find IDs with games --query TEXT)")
 		switch o.command {
 		case "achievements":
 			summary = "Cached unlocks, newest first. --game includes lifetime counts. Complete describes source coverage."
 		case "screenshots":
-			summary = "Local screenshots, newest first. Check time_source for fallback timestamps."
+			summary = "Local screenshots, newest first. Check time_source for fallback timestamps.\nAn empty result distinguishes incomplete_source from no_match."
 			fs.BoolVar(&o.paths, "paths", false, "include local screenshot paths (may reveal private details)")
 		case "timeline":
 			summary = "Dated last-played markers, unlocks and captures, newest first. LastPlayed is one marker per game."
@@ -159,7 +161,9 @@ func parse(args []string, out io.Writer, now time.Time) (options, error) {
 	if empty != "" {
 		return o, fmt.Errorf("--%s needs a value", empty)
 	}
-	if o.command == "game" || id != "" {
+	if o.command == "game" && strings.TrimLeft(id, "0123456789") != "" {
+		o.gameName = id
+	} else if o.command == "game" || id != "" {
 		n, err := strconv.ParseUint(id, 10, 32)
 		if err != nil || n == 0 {
 			return o, errors.New("expected a positive 32-bit app ID, find it with games --query TEXT")
